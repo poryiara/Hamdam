@@ -71,8 +71,9 @@ jobs:
         run: |
           set -e
           files=""
-          [ -f data/hamdam.db ] && files="$files hamdam.db"
-          [ -f data/hamdam.session ] && files="$files hamdam.session"
+          for f in hamdam.db hamdam.db-wal hamdam.db-shm hamdam.session; do
+            [ -f "data/$f" ] && files="$files $f"
+          done
           if [ -z "$files" ]; then
             echo "nothing to save"
             exit 0

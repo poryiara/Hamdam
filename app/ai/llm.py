@@ -225,7 +225,12 @@ class LLM:
             for call in result.tool_calls:
                 log.info("tool call: %s %s", call.name, call.arguments)
                 try:
-                    output = await tool_executor(call.name, call.arguments)
+                    output = await asyncio.wait_for(
+                        tool_executor(call.name, call.arguments), timeout=45
+                    )
+                except asyncio.TimeoutError:
+                    output = "tool timeout: ابزار در ۴۵ ثانیه جواب نداد."
+                    log.warning("tool %s timed out", call.name)
                 except Exception as exc:  # noqa: BLE001 - tools must never kill the reply
                     output = f"tool error: {exc}"
                 working.append(

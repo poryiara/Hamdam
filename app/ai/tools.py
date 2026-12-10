@@ -145,7 +145,7 @@ class Toolbox:
 
     async def _tavily(self, query: str, limit: int) -> str:
         try:
-            async with httpx.AsyncClient(timeout=30) as client:
+            async with httpx.AsyncClient(timeout=15) as client:
                 resp = await client.post(
                     "https://api.tavily.com/search",
                     json={
@@ -173,7 +173,7 @@ class Toolbox:
     async def _duckduckgo(self, query: str, limit: int) -> str:
         try:
             async with httpx.AsyncClient(
-                timeout=30, follow_redirects=True, headers={"User-Agent": UA}
+                timeout=12, follow_redirects=True, headers={"User-Agent": UA}
             ) as client:
                 resp = await client.get("https://html.duckduckgo.com/html/", params={"q": query})
                 resp.raise_for_status()
@@ -201,7 +201,7 @@ class Toolbox:
             return "فقط آدرس http یا https پذیرفته می‌شود."
         try:
             async with httpx.AsyncClient(
-                timeout=35, follow_redirects=True, headers={"User-Agent": UA}
+                timeout=20, follow_redirects=True, headers={"User-Agent": UA}
             ) as client:
                 resp = await client.get(url)
                 resp.raise_for_status()
