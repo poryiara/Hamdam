@@ -222,6 +222,8 @@ async def handle_dm(app: Any, event: Any) -> None:
     if await _owner_busy(app, chat_id, since=started):
         log.info("owner replied while generating for %s; dropping the draft", chat_id)
         return
+    if app.cfg.dm_bot_notice and mode != "ghost" and text and app.cfg.dm_notice_text:
+        answer = f"{answer.rstrip()}\n\n{app.cfg.dm_notice_text}"
     try:
         await event.mark_read()
     except Exception:  # noqa: BLE001
@@ -277,6 +279,8 @@ async def _suggest(app: Any, event: Any, chat_id: int, title: str, incoming: str
     answer = (answer or "").strip()
     if not answer:
         return
+    if app.cfg.dm_bot_notice and mode != "ghost" and app.cfg.dm_notice_text:
+        answer = f"{answer}\n\n{app.cfg.dm_notice_text}"
     suggestion_id = await app.db.add_message(chat_id, "suggestion", answer, int(event.message.id))
     body = (
         f"💬 **پیشنهاد پاسخ به {title}**\n\n"

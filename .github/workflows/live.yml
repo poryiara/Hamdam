@@ -62,7 +62,36 @@ jobs:
       - name: run hamdam
         id: bot
         continue-on-error: true
-        run: timeout --signal=TERM 20400 python -u -m app.main
+        env:
+          DB_KEY: ${{ secrets.DB_KEY }}
+        run: |
+          set -u
+          push_log() {
+            openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:DB_KEY \
+              -in /tmp/hamdam.log -out /tmp/hamdam.log.enc 2>/dev/null || return 0
+            rm -rf /tmp/logrepo
+            git init -q /tmp/logrepo
+            cd /tmp/logrepo
+            git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}"
+            git checkout -q --orphan logs
+            mkdir -p logs
+            cp /tmp/hamdam.log.enc logs/latest.log.enc
+            git add -f logs/latest.log.enc
+            git -c user.name=hamdam-bot -c user.email=hamdam-bot@users.noreply.github.com \
+              commit -q -m "log $(date -u +%FT%TZ)"
+            git push -q -f origin HEAD:logs || true
+            cd - >/dev/null
+          }
+          timeout --signal=TERM 20400 python -u -m app.main > /tmp/hamdam.log 2>&1 &
+          APP_PID=$!
+          ( while kill -0 "$APP_PID" 2>/dev/null; do sleep 120; push_log; done ) &
+          LOG_PID=$!
+          wait "$APP_PID"; STATUS=$?
+          kill "$LOG_PID" 2>/dev/null || true
+          push_log
+          echo "app exited with $STATUS"
+          [ "$STATUS" = "124" ] && exit 0
+          exit "$STATUS"
 
       - name: save memory
         if: always()
