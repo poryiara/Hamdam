@@ -29,7 +29,8 @@ async def main() -> int:
         await llm.close()
         return 1
 
-    show_all = "--all" in sys.argv
+    # OpenRouter has free/paid tags; other providers list plain ids.
+    show_all = "--all" in sys.argv or "openrouter.ai" not in cfg.base_url
     rows = []
     for model in models:
         model_id = str(model.get("id", ""))

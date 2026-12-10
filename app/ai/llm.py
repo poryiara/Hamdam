@@ -95,13 +95,15 @@ class LLM:
             return self._resolved
         if not self.is_openrouter:
             models = await self.list_models()
-            for model in models:
-                model_id = str(model.get("id") or "")
-                if model_id:
-                    self._resolved = model_id
-                    log.info("auto-selected model from provider list: %s", model_id)
-                    return model_id
-            raise LLMError("MODEL is 'auto' and the provider has no /models list. Set MODEL in .env.")
+            ids = [str(model.get("id")) for model in models if model.get("id")]
+            if len(ids) == 1:
+                self._resolved = ids[0]
+                log.info("auto-selected the only model: %s", self._resolved)
+                return self._resolved
+            raise LLMError(
+                "MODEL is 'auto' and this provider offers several models. "
+                "Run `python scripts/models.py` and set MODEL in .env."
+            )
         models = await self.list_models()
         text_models = [
             m
