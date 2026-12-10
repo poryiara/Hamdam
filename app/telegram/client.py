@@ -53,6 +53,7 @@ class Hamdam:
             retry_delay=2,
             connection_retries=8,
             auto_reconnect=True,
+            catch_up=True,
         )
         self.me: Any = None
         self.owner_id: int = 0
