@@ -76,6 +76,15 @@ python scripts/login.py
 
 شماره، کد (از خود اپ تلگرام، نه پیامک) و رمز دو مرحله‌ای اگر داری. در پایان `SESSION_STRING` در `.env` و در `data/session.txt` ذخیره می‌شود.
 
+اگر به ورودی تعاملی دسترسی نداری (مثلاً از موبایل یا یک شل ریموت)، دو مرحله‌ای انجامش بده:
+
+```bash
+python scripts/login.py --request --phone +989121234567
+python scripts/login.py --code 12345
+# اگر رمز دو مرحله‌ای داری:
+python scripts/login.py --code 12345 --password "my-pass"
+```
+
 ### 2.2 تنظیمات
 
 ```bash
