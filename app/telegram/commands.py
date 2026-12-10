@@ -41,6 +41,8 @@ ALIASES = {
     "صدا": "voice",
     "جستجو": "search",
     "ایدی": "id",
+    "بهترین": "best",
+    "مغز": "brain",
 }
 
 HELP = """**راهنمای همدم**
@@ -67,6 +69,7 @@ HELP = """**راهنمای همدم**
 **ابزارها**
 `/remind 30m متن` یادآور — `/reminders` فهرست
 `/model [نام]` تعویض مدل — `/model list` مدل‌های رایگان
+`/brain` وضعیت دو مدل — `/best on|off` انتخاب بهترین جواب
 `/search on|off` — `/voice on|off`
 `/stats` مصرف و وضعیت — `/backup` فایل پشتیبان
 """
@@ -405,6 +408,42 @@ async def cmd_settings(app: Any, event: Any, args: str) -> None:
     )
 
 
+async def cmd_best(app: Any, event: Any, args: str) -> None:
+    value = args.strip().lower()
+    if value in {"on", "روشن", "1", "true"}:
+        app.cfg.best_answer = True
+    elif value in {"off", "خاموش", "0", "false"}:
+        app.cfg.best_answer = False
+    else:
+        app.cfg.best_answer = not app.cfg.best_answer
+    await app.db.set_setting("best_answer", "1" if app.cfg.best_answer else "0")
+    state = "روشن" if app.cfg.best_answer else "خاموش"
+    note = ""
+    if getattr(app.llm, "secondary", None) is None:
+        note = "\nمدل دوم تنظیم نشده، پس فعلاً همان مدل اول جواب می‌دهد."
+    await app.reply(event, f"بهترین جواب: **{state}**{note}")
+
+
+async def cmd_brain(app: Any, event: Any, args: str) -> None:
+    primary_model = await app.llm.resolve_model()
+    lines = [
+        f"مدل اول: `{primary_model}`",
+        f"آدرس: `{app.cfg.base_url}`",
+    ]
+    secondary = getattr(app.llm, "secondary", None)
+    if secondary is None:
+        lines.append("مدل دوم: تنظیم نشده")
+    else:
+        try:
+            second_model = await secondary.resolve_model()
+        except Exception:  # noqa: BLE001
+            second_model = secondary.model or "?"
+        lines.append(f"مدل دوم: `{second_model}`")
+        lines.append(f"آدرس دوم: `{secondary.cfg.base_url}`")
+    lines.append(f"بهترین جواب: **{'روشن' if app.cfg.best_answer else 'خاموش'}**")
+    await app.reply(event, "\n".join(lines))
+
+
 async def cmd_voice(app: Any, event: Any, args: str) -> None:
     await _toggle(app, event, args, "voice_replies", "پاسخ صوتی")
 
@@ -455,6 +494,8 @@ HANDLERS = {
     "chats": cmd_chats,
     "backup": cmd_backup,
     "settings": cmd_settings,
+    "best": cmd_best,
+    "brain": cmd_brain,
     "voice": cmd_voice,
     "search": cmd_search,
 }

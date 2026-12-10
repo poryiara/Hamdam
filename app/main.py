@@ -8,6 +8,7 @@ import signal
 import sys
 
 from . import health
+from .ai.ensemble import EnsembleLLM
 from .ai.llm import LLM
 from .ai.memory import MemoryService
 from .config import ROOT, Settings
@@ -60,7 +61,7 @@ async def run() -> int:
     stored_model = await db.get_setting("model")
     if stored_model:
         cfg.model = stored_model
-    for attr in ("voice_replies", "search", "stream_replies"):
+    for attr in ("voice_replies", "search", "stream_replies", "best_answer"):
         stored = await db.get_setting(attr)
         if stored:
             setattr(cfg, attr, stored == "1")
@@ -68,8 +69,13 @@ async def run() -> int:
     if stored_mode:
         cfg.dm_mode = stored_mode
 
-    llm = LLM(cfg)
+    secondary_cfg = cfg.secondary()
+    primary = LLM(cfg)
+    secondary = LLM(secondary_cfg) if secondary_cfg else None
+    llm = EnsembleLLM(cfg, primary, secondary)
     memory = MemoryService(db, llm, cfg)
+    if secondary is not None:
+        log.info("second model configured: %s (%s)", secondary_cfg.model, secondary_cfg.base_url)
     app = Hamdam(cfg, db, llm, memory)
 
     port = cfg.health_port

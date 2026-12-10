@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -72,6 +72,12 @@ class Settings:
     site_url: str = "https://github.com"
     app_name: str = "hamdam"
 
+    # --- second model + judge ------------------------------------------------
+    second_api_key: str = ""
+    second_base_url: str = ""
+    second_model: str = ""
+    best_answer: bool = True
+
     # --- behaviour ------------------------------------------------------------
     assistant_name: str = "همدم"
     language: str = "fa"
@@ -118,6 +124,20 @@ class Settings:
             return "—"
         return self.api_key[:6] + "…" + self.api_key[-4:] if len(self.api_key) > 12 else "set"
 
+    def secondary(self) -> "Settings | None":
+        """A settings copy for the second provider (no fallback list, no vision)."""
+        if not (self.second_api_key and self.second_base_url):
+            return None
+        return replace(
+            self,
+            api_key=self.second_api_key,
+            base_url=self.second_base_url,
+            model=self.second_model or "auto",
+            vision_model="",
+            fallback_models=[],
+            best_answer=False,
+        )
+
     def validate(self) -> list[str]:
         problems: list[str] = []
         if not self.api_id:
@@ -147,6 +167,10 @@ class Settings:
             max_tokens=_int("MAX_TOKENS", 1200),
             site_url=_str("SITE_URL", "https://github.com"),
             app_name=_str("APP_NAME", "hamdam"),
+            second_api_key=_str("SECOND_API_KEY"),
+            second_base_url=_str("SECOND_BASE_URL").rstrip("/"),
+            second_model=_str("SECOND_MODEL"),
+            best_answer=_bool("BEST_ANSWER", True),
             assistant_name=_str("ASSISTANT_NAME", "همدم"),
             language=_str("LANGUAGE", "fa"),
             owner_id=_int("OWNER_ID", 0),

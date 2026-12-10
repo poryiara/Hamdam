@@ -394,16 +394,22 @@ class LLM:
 
     # ------------------------------------------------------------ transcription
     async def transcribe(self, audio_path: Path) -> str:
+        groq_key = self.cfg.groq_api_key or (
+            self.cfg.api_key if "groq" in self.cfg.base_url else ""
+        )
+        openai_key = self.cfg.openai_api_key or (
+            self.cfg.api_key if "api.openai.com" in self.cfg.base_url else ""
+        )
         provider = self.cfg.transcribe_provider
         if provider in {"", "auto"}:
-            provider = "groq" if self.cfg.groq_api_key else "openai" if self.cfg.openai_api_key else "none"
+            provider = "groq" if groq_key else "openai" if openai_key else "none"
         if provider == "none":
             return ""
         if provider == "groq":
-            url, key = "https://api.groq.com/openai/v1/audio/transcriptions", self.cfg.groq_api_key
+            url, key = "https://api.groq.com/openai/v1/audio/transcriptions", groq_key
             model = "whisper-large-v3-turbo"
         else:
-            url, key = "https://api.openai.com/v1/audio/transcriptions", self.cfg.openai_api_key
+            url, key = "https://api.openai.com/v1/audio/transcriptions", openai_key
             model = "whisper-1"
         if not key:
             return ""
