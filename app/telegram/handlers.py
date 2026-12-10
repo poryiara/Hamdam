@@ -102,7 +102,7 @@ async def handle_saved(app: Any, event: Any) -> None:
         placeholder = None
         try:
             if app.cfg.stream_replies:
-                sent = await app.send(app.owner_id, "▍", silent=True)
+                sent = await app.send(app.owner_id, "▍ در حال فکر کردن…", silent=True)
                 placeholder = sent[0] if sent else None
             else:
                 async with app.typing(app.owner_id):
