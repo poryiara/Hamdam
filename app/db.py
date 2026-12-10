@@ -141,6 +141,14 @@ class Database:
         await self.db.commit()
         return cur.rowcount or 0
 
+    async def last_owner_message_at(self, chat_id: int) -> float:
+        cur = await self.db.execute(
+            "SELECT MAX(created_at) AS t FROM messages WHERE chat_id=? AND role='owner'",
+            (chat_id,),
+        )
+        row = await cur.fetchone()
+        return float(row["t"]) if row and row["t"] else 0.0
+
     async def assistant_replies_last_hour(self, chat_id: int) -> int:
         cur = await self.db.execute(
             "SELECT COUNT(*) AS c FROM messages WHERE chat_id=? AND role='assistant' AND created_at>?",

@@ -90,6 +90,7 @@ class Settings:
     dm_blocklist: list[int] = field(default_factory=list)
     dm_whitelist_only: bool = False
     dm_max_per_hour: int = 40
+    owner_active_pause: float = 600.0  # seconds to stay quiet after the owner replies
     dm_cooldown: float = 6.0
     reply_delay_min: float = 1.2
     reply_delay_max: float = 4.0
@@ -191,6 +192,7 @@ class Settings:
             dm_blocklist=_ints("DM_BLOCKLIST"),
             dm_whitelist_only=_bool("DM_WHITELIST_ONLY", False),
             dm_max_per_hour=_int("DM_MAX_PER_HOUR", 40),
+            owner_active_pause=_float("OWNER_ACTIVE_PAUSE", 600.0),
             dm_cooldown=_float("DM_COOLDOWN", 6.0),
             reply_delay_min=_float("REPLY_DELAY_MIN", 1.2),
             reply_delay_max=_float("REPLY_DELAY_MAX", 4.0),

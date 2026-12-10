@@ -179,6 +179,10 @@ async def handle_dm(app: Any, event: Any) -> None:
             )
         return
 
+    if await _owner_busy(app, chat_id):
+        log.info("owner is active in %s; staying quiet", chat_id)
+        return
+
     if await app.db.assistant_replies_last_hour(chat_id) >= app.cfg.dm_max_per_hour:
         log.info("hourly limit reached for %s", chat_id)
         now = time.time()
@@ -195,6 +199,7 @@ async def handle_dm(app: Any, event: Any) -> None:
         await _suggest(app, event, chat_id, title, full_text, mode)
         return
 
+    started = time.time()
     kind = "ghost" if mode == "ghost" else "dm"
     async with app.lock(chat_id):
         try:
@@ -214,6 +219,9 @@ async def handle_dm(app: Any, event: Any) -> None:
 
     if not answer:
         return
+    if await _owner_busy(app, chat_id, since=started):
+        log.info("owner replied while generating for %s; dropping the draft", chat_id)
+        return
     try:
         await event.mark_read()
     except Exception:  # noqa: BLE001
@@ -228,6 +236,21 @@ async def handle_dm(app: Any, event: Any) -> None:
             note += "\n…"
         await app.send_owner(note)
     asyncio.create_task(app.memory.maybe_summarize(chat_id))
+
+
+async def _owner_busy(app: Any, chat_id: int, since: float = 0.0) -> bool:
+    """True when the owner is typing in this chat himself.
+
+    Keeps the bot from talking over him: if he wrote in the last
+    OWNER_ACTIVE_PAUSE seconds (or after `since`), the bot stays silent.
+    """
+    pause = float(getattr(app.cfg, "owner_active_pause", 0) or 0)
+    if pause <= 0:
+        return False
+    last = await app.db.last_owner_message_at(chat_id)
+    if not last:
+        return False
+    return time.time() - last < pause or last > since > 0
 
 
 def _resolve_mode(app: Any, chat_id: int, profile: dict[str, Any]) -> str:
