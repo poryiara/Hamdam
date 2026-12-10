@@ -237,6 +237,44 @@ class GitHub:
                 log.warning("could not cancel %s: %s", run["id"], exc)
         return cancelled
 
+    async def last_good_sha(
+        self, branch: str = "main", exclude: str | None = None
+    ) -> str | None:
+        """The commit of the last live run that ended successfully."""
+        try:
+            tag = await self._request(
+                "GET", f"/repos/{self.repo}/git/ref/tags/good"
+            )
+            sha = (tag.get("object") or {}).get("sha") if isinstance(tag, dict) else None
+            if sha and str(sha) != exclude:
+                return str(sha)
+        except GitHubError as exc:
+            log.debug("no good tag yet: %s", exc)
+        try:
+            data = await self._request(
+                "GET",
+                f"/repos/{self.repo}/actions/workflows/live.yml/runs",
+                params={"status": "success", "branch": branch, "per_page": 10},
+            )
+            for run in data.get("workflow_runs") or []:
+                sha = run.get("head_sha")
+                if sha and str(sha) != exclude:
+                    return str(sha)
+        except GitHubError as exc:
+            log.warning("last_good_sha via runs failed: %s", exc)
+        try:
+            commits = await self._request(
+                "GET", f"/repos/{self.repo}/commits", params={"sha": branch, "per_page": 2}
+            )
+            if isinstance(commits, list):
+                for item in commits[1:]:
+                    sha = str(item.get("sha") or "")
+                    if sha and sha != exclude:
+                        return sha
+        except GitHubError as exc:
+            log.warning("last_good_sha via commits failed: %s", exc)
+        return None
+
     async def reset_main(self, sha: str) -> None:
         """Force main back to a previous commit (undo an approved change)."""
         await self._request(

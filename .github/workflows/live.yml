@@ -14,6 +14,7 @@ concurrency:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   run:
@@ -82,9 +83,25 @@ jobs:
             git push -q -f origin HEAD:logs || true
             cd - >/dev/null
           }
+          api="https://api.github.com/repos/${{ github.repository }}"
+          auth="Authorization: Bearer ${{ github.token }}"
+          mark_good() {
+            curl -s -X POST -H "$auth" -H "Accept: application/vnd.github+json" \
+              -d "{\"ref\":\"refs/tags/good\",\"sha\":\"$GITHUB_SHA\"}" \
+              "$api/git/refs" >/dev/null 2>&1 \
+            || curl -s -X PATCH -H "$auth" -H "Accept: application/vnd.github+json" \
+              -d "{\"sha\":\"$GITHUB_SHA\",\"force\":true}" \
+              "$api/git/refs/tags/good" >/dev/null 2>&1 || true
+          }
           timeout --signal=TERM 20400 python -u -m app.main > /tmp/hamdam.log 2>&1 &
           APP_PID=$!
-          ( while kill -0 "$APP_PID" 2>/dev/null; do sleep 120; push_log; done ) &
+          ( n=0
+            while kill -0 "$APP_PID" 2>/dev/null; do
+              sleep 120
+              n=$((n + 1))
+              push_log
+              [ "$n" = "5" ] && mark_good
+            done ) &
           LOG_PID=$!
           wait "$APP_PID"; STATUS=$?
           kill "$LOG_PID" 2>/dev/null || true
@@ -117,6 +134,54 @@ jobs:
           git add -f data/state.tar.gz.enc
           git commit -q -m "state $(date -u +%FT%TZ) run ${{ github.run_id }}"
           git push -f origin HEAD:state
+
+      - name: crash guard (auto rollback)
+        if: steps.bot.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          started=$(date -d "${{ github.run_started_at }}" +%s 2>/dev/null || echo 0)
+          now=$(date -u +%s)
+          elapsed=$((now - started))
+          echo "run age: ${elapsed}s"
+          if [ "$elapsed" -gt 900 ]; then
+            echo "the bot ran for a while before dying; not auto-reverting"
+            exit 0
+          fi
+          api="https://api.github.com/repos/${{ github.repository }}"
+          auth="Authorization: Bearer $GH_TOKEN"
+          prev=$(curl -s -H "$auth" "$api/git/ref/tags/good" \
+            | jq -r '.object.sha // empty')
+          if [ -z "$prev" ]; then
+            prev=$(curl -s -H "$auth" \
+              "$api/actions/workflows/live.yml/runs?status=success&branch=main&per_page=10" \
+              | jq -r '.workflow_runs[0].head_sha // empty')
+          fi
+          if [ -z "$prev" ]; then
+            echo "no successful run to fall back to"
+            exit 0
+          fi
+          if [ "$prev" = "${{ github.sha }}" ]; then
+            prev=$(curl -s -H "$auth" \
+              "$api/actions/workflows/live.yml/runs?status=success&branch=main&per_page=10" \
+              | jq -r '.workflow_runs[1].head_sha // empty')
+          fi
+          if [ -z "$prev" ]; then
+            echo "only the broken commit is known; nothing to restore"
+            exit 0
+          fi
+          echo "restoring main to $prev"
+          curl -s -X PATCH -H "$auth" -H "Accept: application/vnd.github+json" \
+            -d "{\"sha\":\"$prev\",\"force\":true}" \
+            "$api/git/refs/heads/main" >/dev/null || true
+          curl -s -X POST -H "$auth" -H "Accept: application/vnd.github+json" \
+            -d '{"ref":"main"}' "$api/actions/workflows/live.yml/dispatches" >/dev/null || true
+          if [ -f .env ]; then
+            timeout 90 python -u scripts/notify.py \
+              "کد تازه خراب شد؛ خودکار به نسخه سالم ($prev) برگشتم و دوباره بالا می‌آیم." \
+              || true
+          fi
 
       - name: fail if the bot crashed
         if: steps.bot.outcome == 'failure'

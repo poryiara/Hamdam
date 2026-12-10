@@ -145,14 +145,26 @@ async def cmd_rollback(app: Any, event: Any, args: str) -> None:
         await app.reply(event, "`GH_TOKEN` یا `GH_REPO` در تنظیمات نیست.")
         return
     sha = await app.db.get_setting("dev_pre_merge_sha")
+    source = "آخرین تغییر تأییدشده"
     if not sha:
-        await app.reply(event, "نقطه‌ی بازگشتی ثبت نشده است.")
+        try:
+            current = await gh.branch_sha("main")
+            sha = await gh.last_good_sha(exclude=current)
+        except GitHubError as exc:
+            await app.reply(event, f"⚠️ {str(exc)[:300]}")
+            return
+        source = "آخرین اجرای سالم"
+    if not sha:
+        await app.reply(event, "نسخه‌ی سالم قبلی پیدا نشد؛ باید دستی برگردانم.")
         return
     try:
         await gh.reset_main(str(sha))
         await gh.dispatch_live()
         await app.db.set_setting("dev_pre_merge_sha", "")
-        await app.reply(event, f"به کامیت `{str(sha)[:10]}` برگشتم؛ اجرای تازه در صف است.")
+        await app.reply(
+            event,
+            f"به کامیت `{str(sha)[:10]}` ({source}) برگشتم؛ اجرای تازه در صف است.",
+        )
         await gh.cancel_live()
     except GitHubError as exc:
         await app.reply(event, f"⚠️ {str(exc)[:300]}")
