@@ -15,7 +15,13 @@ from telethon import Button
 
 from ..ai.devagent import DevError, DevSession
 from ..ai.github import GitHubError, github_from_settings
-from ..ai.triage import classify, looks_like_change_request
+from ..ai.triage import (
+    Triage,
+    classify,
+    looks_like_change_request,
+    wants_cancel,
+    wants_relay,
+)
 
 log = logging.getLogger(__name__)
 
@@ -236,7 +242,18 @@ async def triage_saved(app: Any, event: Any, text: str) -> bool:
         if age > 1800:
             # the question is stale; treat this as a normal message
             return False
+        if wants_cancel(text):
+            await app.reply(event, "باشه، رهاش کردم.")
+            return True
         base = str(data.get("instruction") or "")
+        if wants_relay(text):
+            await _decide(app, event, f"{base}\n{text}")
+            return True
+        asked = int(data.get("asked") or 0)
+        if asked >= 1:
+            # one clarification was enough; ship it to the senior coder
+            await _decide(app, event, f"{base}\nتوضیح پوریا: {text}", force="relay")
+            return True
         await _decide(app, event, f"{base}\nتوضیح پوریا: {text}")
         return True
     if not getattr(app.cfg, "dev_enabled", True):
@@ -247,9 +264,16 @@ async def triage_saved(app: Any, event: Any, text: str) -> bool:
     return True
 
 
-async def _decide(app: Any, event: Any, instruction: str) -> None:
+async def _decide(
+    app: Any, event: Any, instruction: str, force: str | None = None
+) -> None:
     note = await app.reply(event, "🤔 دارم می‌بینم این را خودم انجام بدهم یا بسپارم دست برنامه‌نویس ارشد…")
-    decision = await classify(app.llm, instruction)
+    if force == "relay":
+        decision = Triage("relay", summary="پس از یک بار توضیح")
+    elif wants_relay(instruction):
+        decision = Triage("relay", summary="خودت خواستی بسپارم")
+    else:
+        decision = await classify(app.llm, instruction)
     log.info("triage: %s (%s)", decision.action, decision.summary[:80])
     body = f"**تصمیم:** {_label(decision.action)}\n{decision.summary}".strip()
     if decision.action == "self":
@@ -274,23 +298,23 @@ async def _decide(app: Any, event: Any, instruction: str) -> None:
         finally:
             await gh.close()
         return
-    # ask
+    # ask once, about the behaviour; never about who should do it
     question = decision.question or "دقیقاً چه رفتاری می‌خواهی؟"
     await app.db.set_setting(
         "pending_change",
         json.dumps(
-            {"instruction": instruction[:4000], "ts": time.time()}, ensure_ascii=False
+            {
+                "instruction": instruction[:4000],
+                "ts": time.time(),
+                "asked": 1,
+            },
+            ensure_ascii=False,
         ),
     )
-    await app.edit(note[0], f"{body}\n\n**سوال:** {question}", parse_mode=None)
-    await app.send(
-        app.owner_id,
-        "این کار را چه کسی انجام بدهد؟",
-        buttons=[[
-            Button.inline("خودت انجام بده", b"t:self"),
-            Button.inline("بسپار به برنامه‌نویس", b"t:relay"),
-            Button.inline("ولش کن", b"t:cancel"),
-        ]],
+    await app.edit(
+        note[0],
+        f"{body}\n\n**سوال:** {question}\n\nجوابت را همین‌جا بنویس.",
+        parse_mode=None,
     )
 
 

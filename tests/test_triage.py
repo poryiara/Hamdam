@@ -6,7 +6,13 @@ import time
 from types import SimpleNamespace
 
 from app.ai import github as gh
-from app.ai.triage import Triage, classify, looks_like_change_request
+from app.ai.triage import (
+    Triage,
+    classify,
+    looks_like_change_request,
+    wants_cancel,
+    wants_relay,
+)
 from app.telegram import dev
 
 
@@ -120,10 +126,11 @@ def test_vague_request_asks_and_waites(monkeypatch):
     monkeypatch.setattr(dev, "classify", fake_classify)
     app = FakeApp()
     asyncio.run(dev.triage_saved(app, FakeEvent(), "ربات رو درست کن"))
-    assert app.db.values["pending_change"]
+    stored = json.loads(app.db.values["pending_change"])
+    assert stored["asked"] == 1
     assert "کدام بخش؟" in app.edits[-1]
-    text, buttons = app.sent[-1]
-    assert "چه کسی" in text and buttons
+    assert "جوابت را همین‌جا بنویس" in app.edits[-1]
+    assert app.sent == []  # no "who should do it" buttons any more
 
 
 def test_pending_answer_merges_into_instruction(monkeypatch):
@@ -170,3 +177,62 @@ def test_inbox_encryption_round_trip():
     text = "سلام\nاین یک درخواست است."
     blob = gh.encrypt_openssl(text.encode(), "secret")
     assert gh.decrypt_openssl(blob, "secret") == text
+
+
+def test_relay_hints_are_explicit():
+    assert wants_relay("این را برای اوپن کد بفرست")
+    assert wants_relay("بسپار به برنامه‌نویس")
+    assert not wants_relay("یک دکمه اضافه کن")
+    assert wants_cancel("ولش کن")
+
+
+def test_relay_hint_skips_the_classifier(monkeypatch):
+    called: list[str] = []
+
+    class FakeGH:
+        async def send_inbox(self, instruction, note, password):
+            return "inbox/x.b64"
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(dev, "github_from_settings", lambda cfg: FakeGH())
+
+    async def fake_classify(llm, text):
+        called.append(text)
+        return Triage("ask", question="نه")
+
+    monkeypatch.setattr(dev, "classify", fake_classify)
+    app = FakeApp()
+    asyncio.run(dev.triage_saved(app, FakeEvent(), "این را برای اوپن کد بفرست"))
+    assert called == []  # never asked anything
+    assert "برنامه‌نویس" in app.edits[-1]
+
+
+def test_second_unclear_reply_goes_to_relay(monkeypatch):
+    seen: list[tuple[str, object]] = []
+
+    async def fake_decide(app, event, instruction, force=None):
+        seen.append((instruction, force))
+
+    monkeypatch.setattr(dev, "_decide", fake_decide)
+    app = FakeApp()
+    app.db.values["pending_change"] = json.dumps(
+        {"instruction": "ربات رو درست کن", "ts": time.time(), "asked": 1}
+    )
+    asyncio.run(dev.triage_saved(app, FakeEvent(), "همون شمارش معکوس"))
+    assert seen and seen[0][1] == "relay"
+
+
+def test_cancel_word_drops_pending(monkeypatch):
+    async def fake_decide(app, event, instruction, force=None):  # pragma: no cover
+        raise AssertionError("must not run")
+
+    monkeypatch.setattr(dev, "_decide", fake_decide)
+    app = FakeApp()
+    app.db.values["pending_change"] = json.dumps(
+        {"instruction": "x", "ts": time.time(), "asked": 1}
+    )
+    asyncio.run(dev.triage_saved(app, FakeEvent(), "ولش کن"))
+    assert app.db.values["pending_change"] == ""
+    assert "رهاش" in app.replies[-1]

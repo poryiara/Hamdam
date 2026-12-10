@@ -17,6 +17,25 @@ from ..utils import extract_json
 
 ACTIONS = {"self", "relay", "ask"}
 
+# If the owner names the senior coder, there is nothing to classify.
+RELAY_HINTS = (
+    "اوپن کد",
+    "اوپنکد",
+    "اپن کد",
+    "open code",
+    "opencode",
+    "open-code",
+    "برنامه نویس",
+    "برنامه‌نویس",
+    "برنامهنویس",
+    "بسپار",
+    "بفرست برای",
+    "بفرستش برای",
+    "به اوپن",
+)
+
+CANCEL_HINTS = ("ولش کن", "بیخیال", "بی‌خیال", "لغو کن", "نمیخوام", "نمی‌خواهم")
+
 # Words that strongly suggest "change the product", not "chat with me".
 _CHANGE_WORDS = (
     "اضافه کن",
@@ -76,8 +95,9 @@ SYSTEM = """تو «مدیر فنی» ربات همدم هستی. پوریا در
 - relay: کار بزرگ، چندفایلی، معماری‌ای، حساس یا پرریسک که باید با دقت و بازبینی
   نوشته شود. مثال: بازنویسی مسیریابی مدل‌ها، تغییر ساختار حافظه، افزودن یک سرویس
   جدید، تعمیر باگی که جای نامعلومی دارد، هر چیزی که «چند جا» را دست می‌زند.
-- ask: دستور مبهم است یا معلوم نیست دقیقاً کجا و چه رفتاری می‌خواهد؛ یک سوال
-  کوتاه و دقیق بپرس تا ابهام رفع شود. برای دستور روشن، ask نده.
+- ask: فقط وقتی دستور واقعاً مبهم است و نمی‌فهمی چه رفتاری می‌خواهد؛ یک سوال
+  کوتاه و دقیق درباره‌ی *رفتار* بپرس. برای دستور روشن، ask نده.
+  هرگز درباره‌ی «این کار را چه کسی انجام بدهد» سوال نکن؛ این تصمیم با توست.
 
 قواعد تصمیم:
 - اگر دستور دو کار جدا دارد یا بیش از سه فایل را درگیر می‌کند: relay.
@@ -85,6 +105,7 @@ SYSTEM = """تو «مدیر فنی» ربات همدم هستی. پوریا در
 - اگر فقط ظاهر، متن، یک عدد یا یک رفتار کوچک است: self.
 - اگر جمله به سوال شبیه است نه دستور: ask با سوال «دقیقاً چه رفتاری می‌خواهی؟».
 - اگر بین self و relay شک داری: relay.
+- اگر اسم «اوپن کد» یا «برنامه‌نویس» آمده: همیشه relay، حتی اگر جمله کوتاه باشد.
 
 فقط JSON بده، بدون توضیح اضافه:
 {"action":"self|relay|ask","question":"سوال کوتاه فارسی فقط برای ask","summary":"یک جمله فارسی درباره فهم تو از خواسته"}
@@ -102,6 +123,16 @@ class Triage:
         return self.action in ACTIONS
 
 
+def wants_relay(text: str) -> bool:
+    low = (text or "").lower()
+    return any(hint in low for hint in RELAY_HINTS)
+
+
+def wants_cancel(text: str) -> bool:
+    low = (text or "").strip().lower()
+    return any(hint in low for hint in CANCEL_HINTS)
+
+
 def looks_like_change_request(text: str) -> bool:
     """Cheap gate so everyday chat never reaches the classifier."""
     low = (text or "").lower().strip()
@@ -109,6 +140,10 @@ def looks_like_change_request(text: str) -> bool:
         return False
     if low.startswith("/"):
         return False
+    if any(h in low for h in ("اوپن کد", "اوپنکد", "اپن کد", "open code", "opencode")):
+        return True
+    if "برنامه" in low and ("نویس" in low or "بسپار" in low):
+        return True
     change = any(w in low for w in _CHANGE_WORDS)
     code = any(w in low for w in _CODE_WORDS)
     if change and (code or len(low) < 90):
@@ -119,6 +154,8 @@ def looks_like_change_request(text: str) -> bool:
 
 
 async def classify(llm: Any, instruction: str) -> Triage:
+    if wants_relay(instruction):
+        return Triage("relay", summary="سپردن به برنامه‌نویس ارشد")
     messages = [
         {"role": "system", "content": SYSTEM},
         {"role": "user", "content": f"دستور پوریا:\n{instruction[:3000]}"},
