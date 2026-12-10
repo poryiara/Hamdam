@@ -101,6 +101,8 @@ async def run() -> int:
         model = await asyncio.wait_for(llm.resolve_model(), timeout=30)
         health.update(status="running", model=model)
         log.info("model: %s", model)
+        if cfg.gh_repo:
+            log.info("github: %s (dev=%s)", cfg.gh_repo, cfg.dev_enabled)
     except Exception as exc:  # noqa: BLE001
         log.warning("model resolution failed (%s); set MODEL in .env", exc)
 
