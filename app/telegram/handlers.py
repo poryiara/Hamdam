@@ -52,7 +52,7 @@ async def _route(app: Any, event: Any) -> None:
     except Exception:  # noqa: BLE001
         is_recent = True
 
-    if message.outgoing:
+    if getattr(message, "out", False):
         if own_chat:
             if app.was_sent_by_me(chat_id, int(message.id), text):
                 return

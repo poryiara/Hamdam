@@ -110,6 +110,7 @@ class Settings:
 
     # --- infra ----------------------------------------------------------------
     db_path: str = "data/hamdam.db"
+    session_file: str = "data/hamdam.session"
     log_level: str = "INFO"
     health_port: int = 0
     allow_memory_tools: bool = True
@@ -118,6 +119,11 @@ class Settings:
     @property
     def db_file(self) -> Path:
         path = Path(self.db_path)
+        return path if path.is_absolute() else ROOT / path
+
+    @property
+    def session_path(self) -> Path:
+        path = Path(self.session_file)
         return path if path.is_absolute() else ROOT / path
 
     @property

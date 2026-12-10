@@ -11,7 +11,6 @@ from typing import Any, Iterable
 
 from telethon import TelegramClient
 from telethon.errors import FloodWaitError
-from telethon.sessions import StringSession
 
 from ..ai.llm import LLM
 from ..ai.memory import MemoryService
@@ -42,7 +41,7 @@ class Hamdam:
         self.memory = memory
         self.started_at = time.time()
         self.client = TelegramClient(
-            StringSession(cfg.session_string),
+            self._build_session(),
             cfg.api_id,
             cfg.api_hash,
             device_model="Hamdam",
@@ -68,6 +67,27 @@ class Hamdam:
         self.STATS: dict[str, int] = {"seen": 0, "answered": 0, "suggested": 0, "errors": 0}
 
     # --------------------------------------------------------------- lifecycle
+    def _build_session(self) -> Any:
+        """Persist update state (pts) so restarting does not miss messages.
+
+        SESSION_STRING stays the root credential; on first run it seeds a
+        SQLite session file, and from then on Telethon keeps its update
+        pointer there. Both files are saved in the encrypted state branch.
+        """
+        from telethon.sessions import SQLiteSession, StringSession
+
+        path = self.cfg.session_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        session = SQLiteSession(str(path))
+        if not session.auth_key and self.cfg.session_string:
+            source = StringSession(self.cfg.session_string)
+            if source.auth_key:
+                session.set_dc(source.dc_id, source.server_address, source.port)
+                session.auth_key = source.auth_key
+                session.save()
+                log.info("session file created from SESSION_STRING")
+        return session
+
     async def start(self) -> None:
         await self.client.connect()
         if not await self.client.is_user_authorized():

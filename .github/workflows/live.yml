@@ -32,14 +32,21 @@ jobs:
           DB_KEY: ${{ secrets.DB_KEY }}
         run: |
           mkdir -p data
-          if git fetch --depth=1 origin state 2>/dev/null \
-             && git cat-file -e FETCH_HEAD:data/hamdam.db.enc 2>/dev/null; then
-            git show FETCH_HEAD:data/hamdam.db.enc > /tmp/hamdam.db.enc
-            openssl enc -d -aes-256-cbc -pbkdf2 -pass env:DB_KEY \
-              -in /tmp/hamdam.db.enc -out data/hamdam.db
-            echo "restored memory: $(du -h data/hamdam.db | cut -f1)"
+          if git fetch --depth=1 origin state 2>/dev/null; then
+            if git cat-file -e FETCH_HEAD:data/state.tar.gz.enc 2>/dev/null; then
+              git show FETCH_HEAD:data/state.tar.gz.enc > /tmp/state.enc
+              openssl enc -d -aes-256-cbc -pbkdf2 -pass env:DB_KEY \
+                -in /tmp/state.enc -out /tmp/state.tar.gz
+              tar xzf /tmp/state.tar.gz -C data
+              echo "restored state:"; ls -lh data
+            elif git cat-file -e FETCH_HEAD:data/hamdam.db.enc 2>/dev/null; then
+              git show FETCH_HEAD:data/hamdam.db.enc > /tmp/hamdam.db.enc
+              openssl enc -d -aes-256-cbc -pbkdf2 -pass env:DB_KEY \
+                -in /tmp/hamdam.db.enc -out data/hamdam.db
+              echo "restored legacy db"
+            fi
           else
-            echo "no saved memory yet, starting fresh"
+            echo "no saved state yet, starting fresh"
           fi
 
       - name: install
@@ -63,17 +70,21 @@ jobs:
           DB_KEY: ${{ secrets.DB_KEY }}
         run: |
           set -e
-          if [ ! -f data/hamdam.db ]; then
-            echo "no database to save"
+          files=""
+          [ -f data/hamdam.db ] && files="$files hamdam.db"
+          [ -f data/hamdam.session ] && files="$files hamdam.session"
+          if [ -z "$files" ]; then
+            echo "nothing to save"
             exit 0
           fi
+          tar czf /tmp/state.tar.gz -C data $files
           openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:DB_KEY \
-            -in data/hamdam.db -out data/hamdam.db.enc
+            -in /tmp/state.tar.gz -out data/state.tar.gz.enc
           git config user.name "hamdam-bot"
           git config user.email "hamdam-bot@users.noreply.github.com"
           git checkout --orphan state-tmp
           git rm -rf --cached . >/dev/null
-          git add -f data/hamdam.db.enc
+          git add -f data/state.tar.gz.enc
           git commit -q -m "state $(date -u +%FT%TZ) run ${{ github.run_id }}"
           git push -f origin HEAD:state
 
