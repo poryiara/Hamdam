@@ -1,0 +1,224 @@
+"""One request per message: the right model for the job.
+
+No battle, no judge, no duplicated call. A free heuristic picks between the
+two configured providers; the other provider is contacted only when the chosen
+one fails before it streamed anything. Total cost of a normal reply: 1 request.
+"""
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any, Awaitable, Callable
+
+from ..config import Settings
+from .llm import LLM, LLMError, LLMResult, TokenCallback
+
+log = logging.getLogger(__name__)
+
+FAST = "fast"
+DEEP = "deep"
+
+# words that suggest the answer needs real reasoning, not a quick line
+_DEEP_KEYWORDS = (
+    "تحلیل",
+    "مقایسه",
+    "بررسی کن",
+    "توضیح بده",
+    "چرا",
+    "چطور کار",
+    "بنویس",
+    "مقاله",
+    "کد",
+    "برنامه",
+    "باگ",
+    "دیباگ",
+    "ترجمه",
+    "خلاصه",
+    "قدم به قدم",
+    "طراحی",
+    "معماری",
+    "نقشه",
+    "استدلال",
+    "محاسبه",
+    "ریفکتور",
+    "debug",
+    "refactor",
+    "explain",
+    "analyze",
+    "translate",
+    "summarize",
+)
+_CODE_BLOCK = re.compile(r"```")
+
+
+def _last_user_text(messages: list[dict[str, Any]]) -> str:
+    for message in reversed(messages):
+        if message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            parts = [
+                str(part.get("text", ""))
+                for part in content
+                if isinstance(part, dict) and part.get("type") == "text"
+            ]
+            return "\n".join(parts)
+    return ""
+
+
+def choose_route(messages: list[dict[str, Any]]) -> tuple[str, str]:
+    """Return (route, reason). Pure, instant, zero tokens."""
+    text = _last_user_text(messages)
+    if len(text) > 400:
+        return DEEP, "پیام بلند"
+    if _CODE_BLOCK.search(text) or text.count("\n") >= 8:
+        return DEEP, "کد یا متن چندخطی"
+    lowered = text.lower()
+    for keyword in _DEEP_KEYWORDS:
+        if keyword in lowered:
+            return DEEP, f"کلیدواژه: {keyword}"
+    return FAST, "گفتگوی روزمره"
+
+
+class RouterLLM:
+    """Drop-in LLM facade that sends each message to one provider only."""
+
+    def __init__(self, cfg: Settings, primary: LLM, secondary: LLM | None = None) -> None:
+        self.cfg = cfg
+        self.primary = primary
+        self.secondary = secondary
+        self._last_route: tuple[str, str] = ("", "")
+
+    # ------------------------------------------------------------- delegation
+    @property
+    def model(self) -> str:
+        return self.primary.model
+
+    @property
+    def _resolved(self) -> str:
+        return getattr(self.primary, "_resolved", self.primary.model)
+
+    @property
+    def is_openrouter(self) -> bool:
+        return self.primary.is_openrouter
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.secondary is not None and self.cfg.smart_route)
+
+    @property
+    def last_route(self) -> tuple[str, str]:
+        return self._last_route
+
+    def set_model(self, model: str) -> None:
+        self.primary.set_model(model)
+
+    async def resolve_model(self) -> str:
+        return await self.primary.resolve_model()
+
+    async def resolve_vision_model(self) -> str:
+        if self.secondary is not None:
+            try:
+                return await self.secondary.resolve_vision_model()
+            except Exception as exc:  # noqa: BLE001 - fall back to primary
+                log.warning("secondary vision model unavailable: %s", exc)
+        return await self.primary.resolve_vision_model()
+
+    async def list_models(self, refresh: bool = False) -> list[dict[str, Any]]:
+        return await self.primary.list_models(refresh)
+
+    async def complete(self, messages: list[dict[str, Any]], **kwargs: Any) -> str:
+        return await self.primary.complete(messages, **kwargs)
+
+    async def close(self) -> None:
+        await self.primary.close()
+        if self.secondary is not None:
+            await self.secondary.close()
+
+    async def transcribe(self, path: Any) -> str:
+        return await self.primary.transcribe(path)
+
+    async def vision(
+        self,
+        prompt: str,
+        image_b64: str,
+        mime: str,
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
+    ) -> LLMResult:
+        # Groq offers no vision chat model; images belong to the second provider.
+        if self.secondary is not None:
+            try:
+                return await self.secondary.vision(
+                    prompt, image_b64, mime, model=model, max_tokens=max_tokens
+                )
+            except Exception as exc:  # noqa: BLE001
+                log.warning("secondary vision failed (%s); trying primary", exc)
+        return await self.primary.vision(
+            prompt, image_b64, mime, model=model, max_tokens=max_tokens
+        )
+
+    # ------------------------------------------------------------------- chat
+    async def chat(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        model: str | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        tool_executor: Callable[[str, dict[str, Any]], Awaitable[str]] | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        on_token: TokenCallback | None = None,
+        max_tool_rounds: int = 3,
+        smart: bool = False,
+    ) -> LLMResult:
+        options: dict[str, Any] = {
+            "tools": tools,
+            "tool_executor": tool_executor,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "max_tool_rounds": max_tool_rounds,
+        }
+        if not smart or not self.enabled or model is not None:
+            return await self.primary.chat(
+                messages, model=model, on_token=on_token, **options
+            )
+
+        route, reason = choose_route(messages)
+        self._last_route = (route, reason)
+        first, backup = (
+            (self.secondary, self.primary) if route == DEEP else (self.primary, self.secondary)
+        )
+        assert first is not None
+        label = "second" if first is self.secondary else "primary"
+        log.info("route: %s (%s) -> %s", route, reason, label)
+
+        streamed = 0
+
+        async def counting(token: str) -> None:
+            nonlocal streamed
+            streamed += 1
+            if on_token is not None:
+                await on_token(token)
+
+        try:
+            result = await first.chat(
+                messages,
+                on_token=counting if on_token is not None else None,
+                **options,
+            )
+        except Exception as exc:  # noqa: BLE001 - failover is the whole point
+            if streamed:
+                raise
+            if backup is None:
+                raise
+            log.warning("route %s failed (%s); retrying with backup", label, exc)
+            return await backup.chat(messages, on_token=on_token, **options)
+
+        if not result.text.strip() and backup is not None and not streamed:
+            log.warning("route %s returned empty (%s); retrying with backup", label, result.error)
+            return await backup.chat(messages, on_token=on_token, **options)
+        return result

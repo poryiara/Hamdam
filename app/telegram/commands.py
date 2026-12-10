@@ -69,7 +69,7 @@ HELP = """**راهنمای همدم**
 **ابزارها**
 `/remind 30m متن` یادآور — `/reminders` فهرست
 `/model [نام]` تعویض مدل — `/model list` مدل‌های رایگان
-`/brain` وضعیت دو مدل — `/best on|off` انتخاب بهترین جواب
+`/brain` وضعیت دو مدل و مسیریابی — `/best on|off` مسیریابی هوشمند
 `/search on|off` — `/voice on|off`
 `/stats` مصرف و وضعیت — `/backup` فایل پشتیبان
 """
@@ -411,17 +411,19 @@ async def cmd_settings(app: Any, event: Any, args: str) -> None:
 async def cmd_best(app: Any, event: Any, args: str) -> None:
     value = args.strip().lower()
     if value in {"on", "روشن", "1", "true"}:
-        app.cfg.best_answer = True
+        app.cfg.smart_route = True
     elif value in {"off", "خاموش", "0", "false"}:
-        app.cfg.best_answer = False
+        app.cfg.smart_route = False
     else:
-        app.cfg.best_answer = not app.cfg.best_answer
-    await app.db.set_setting("best_answer", "1" if app.cfg.best_answer else "0")
-    state = "روشن" if app.cfg.best_answer else "خاموش"
+        app.cfg.smart_route = not app.cfg.smart_route
+    await app.db.set_setting("smart_route", "1" if app.cfg.smart_route else "0")
+    state = "روشن" if app.cfg.smart_route else "خاموش"
     note = ""
     if getattr(app.llm, "secondary", None) is None:
-        note = "\nمدل دوم تنظیم نشده، پس فعلاً همان مدل اول جواب می‌دهد."
-    await app.reply(event, f"بهترین جواب: **{state}**{note}")
+        note = "\nمدل دوم تنظیم نشده، پس همه‌چیز با مدل اول جواب می‌گیرد."
+    elif app.cfg.smart_route:
+        note = "\nپیام ساده با مدل سریع، پیام سنگین با مدل دقیق. هر پیام فقط یک درخواست."
+    await app.reply(event, f"مسیریابی هوشمند: **{state}**{note}")
 
 
 async def cmd_brain(app: Any, event: Any, args: str) -> None:
@@ -440,7 +442,11 @@ async def cmd_brain(app: Any, event: Any, args: str) -> None:
             second_model = secondary.model or "?"
         lines.append(f"مدل دوم: `{second_model}`")
         lines.append(f"آدرس دوم: `{secondary.cfg.base_url}`")
-    lines.append(f"بهترین جواب: **{'روشن' if app.cfg.best_answer else 'خاموش'}**")
+    lines.append(f"مسیریابی هوشمند: **{'روشن' if app.cfg.smart_route else 'خاموش'}**")
+    route, reason = getattr(app.llm, "last_route", ("", ""))
+    if route:
+        label = "مدل دقیق" if route == "deep" else "مدل سریع"
+        lines.append(f"آخرین پیام: {label} ({reason})")
     await app.reply(event, "\n".join(lines))
 
 

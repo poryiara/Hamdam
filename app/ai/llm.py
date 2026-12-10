@@ -48,6 +48,7 @@ class LLMResult:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     error: str = ""
+    used_tools: bool = False
 
 
 class LLM:
@@ -179,6 +180,7 @@ class LLM:
         total_prompt = total_completion = 0
         last_error = ""
         used_model = ""
+        used_tools = False
 
         for round_index in range(max_tool_rounds + 1):
             try:
@@ -200,7 +202,9 @@ class LLM:
             if not result.tool_calls or not tool_executor:
                 result.prompt_tokens = total_prompt
                 result.completion_tokens = total_completion
+                result.used_tools = used_tools
                 return result
+            used_tools = True
 
             assistant_msg: dict[str, Any] = {
                 "role": "assistant",
@@ -234,6 +238,7 @@ class LLM:
             error=last_error or "tool loop exceeded",
             prompt_tokens=total_prompt,
             completion_tokens=total_completion,
+            used_tools=used_tools,
         )
 
     async def complete(
@@ -271,6 +276,8 @@ class LLM:
                 "temperature": self.cfg.temperature if temperature is None else temperature,
                 "max_tokens": max_tokens or self.cfg.max_tokens,
             }
+            if self.cfg.reasoning_effort:
+                payload["reasoning_effort"] = self.cfg.reasoning_effort
             if tools:
                 payload["tools"] = tools
                 payload["tool_choice"] = "auto"

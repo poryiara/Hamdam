@@ -67,16 +67,18 @@ class Settings:
     model: str = "auto"
     fallback_models: list[str] = field(default_factory=list)
     vision_model: str = ""
+    reasoning_effort: str = ""  # "", "none", "low", "medium", "high"
     temperature: float = 0.75
     max_tokens: int = 1200
     site_url: str = "https://github.com"
     app_name: str = "hamdam"
 
-    # --- second model + judge ------------------------------------------------
+    # --- second provider (deep route + failover) -----------------------------
     second_api_key: str = ""
     second_base_url: str = ""
     second_model: str = ""
-    best_answer: bool = True
+    second_reasoning_effort: str = ""
+    smart_route: bool = True
 
     # --- behaviour ------------------------------------------------------------
     assistant_name: str = "همدم"
@@ -135,7 +137,8 @@ class Settings:
             model=self.second_model or "auto",
             vision_model="",
             fallback_models=[],
-            best_answer=False,
+            reasoning_effort=self.second_reasoning_effort or self.reasoning_effort,
+            smart_route=False,
         )
 
     def validate(self) -> list[str]:
@@ -163,6 +166,7 @@ class Settings:
             model=_str("MODEL", "auto") or "auto",
             fallback_models=[m.strip() for m in _str("FALLBACK_MODELS").split(",") if m.strip()],
             vision_model=_str("VISION_MODEL"),
+            reasoning_effort=_str("REASONING_EFFORT"),
             temperature=_float("TEMPERATURE", 0.75),
             max_tokens=_int("MAX_TOKENS", 1200),
             site_url=_str("SITE_URL", "https://github.com"),
@@ -170,7 +174,8 @@ class Settings:
             second_api_key=_str("SECOND_API_KEY"),
             second_base_url=_str("SECOND_BASE_URL").rstrip("/"),
             second_model=_str("SECOND_MODEL"),
-            best_answer=_bool("BEST_ANSWER", True),
+            second_reasoning_effort=_str("SECOND_REASONING_EFFORT"),
+            smart_route=_bool("SMART_ROUTE", True),
             assistant_name=_str("ASSISTANT_NAME", "همدم"),
             language=_str("LANGUAGE", "fa"),
             owner_id=_int("OWNER_ID", 0),

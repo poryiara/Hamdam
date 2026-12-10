@@ -121,7 +121,7 @@ async def handle_saved(app: Any, event: Any) -> None:
                 tools=box.schemas(),
                 executor=box.execute,
                 placeholder=placeholder,
-                ensemble=True,
+                smart=True,
             )
         except Exception as exc:  # noqa: BLE001
             app.STATS["errors"] += 1

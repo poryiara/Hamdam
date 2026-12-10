@@ -261,7 +261,7 @@ class Hamdam:
         tools: list[dict[str, Any]] | None = None,
         executor: Any = None,
         placeholder: Any = None,
-        ensemble: bool = False,
+        smart: bool = False,
     ) -> str:
         """Ask the model while editing a placeholder message live."""
         buffer = ""
@@ -283,7 +283,7 @@ class Hamdam:
             tools=tools,
             tool_executor=executor,
             on_token=on_token if placeholder is not None else None,
-            ensemble=ensemble,
+            smart=smart,
         )
         text = (result.text or "").strip()
         if placeholder is not None:
