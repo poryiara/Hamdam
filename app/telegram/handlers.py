@@ -89,6 +89,11 @@ async def handle_saved(app: Any, event: Any) -> None:
         if await commands.dispatch(app, event):
             return
 
+    from . import dev
+
+    if await dev.triage_saved(app, event, text):
+        return
+
     extra = await media.enrich(app, event)
     if not text and not extra:
         return
@@ -347,10 +352,12 @@ async def on_callback(app: Any, event: Any) -> None:
         data = (event.data or b"").decode()
     except Exception:  # noqa: BLE001
         return
-    if data.startswith("d:"):
+    if data.startswith(("d:", "t:")):
         from . import dev
 
         if await dev.on_dev_callback(app, event, data):
+            return
+        if await dev.on_triage_callback(app, event, data):
             return
     if data.startswith("x:"):
         suggestion_id = _int(data[2:])

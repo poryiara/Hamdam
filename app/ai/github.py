@@ -7,8 +7,10 @@ with a button.
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import pathlib
+import time
 from typing import Any
 
 import httpx
@@ -51,6 +53,31 @@ def decrypt_openssl(data: bytes, password: str) -> str:
         if proc.returncode != 0:
             raise GitHubError("openssl failed: " + proc.stderr.decode("utf-8", "ignore")[:200])
         return out.read_text("utf-8", "ignore")
+
+
+def encrypt_openssl(data: bytes, password: str) -> bytes:
+    """Encrypt with `openssl enc -aes-256-cbc -pbkdf2 -salt` (same as state)."""
+    import os
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        src = pathlib.Path(tmp) / "in.bin"
+        keyfile = pathlib.Path(tmp) / "key"
+        out = pathlib.Path(tmp) / "out.enc"
+        src.write_bytes(data)
+        keyfile.write_text(password)
+        os.chmod(keyfile, 0o600)
+        proc = subprocess.run(
+            [
+                "openssl", "enc", "-aes-256-cbc", "-pbkdf2", "-salt",
+                "-in", str(src), "-out", str(out), "-pass", f"file:{keyfile}",
+            ],
+            capture_output=True,
+        )
+        if proc.returncode != 0:
+            raise GitHubError("openssl failed: " + proc.stderr.decode("utf-8", "ignore")[:200])
+        return out.read_bytes()
 
 
 class GitHub:
@@ -155,6 +182,26 @@ class GitHub:
         except GitHubError:
             pass
         await self._request("PUT", f"/repos/{self.repo}/contents/{path}", json=payload)
+
+    async def send_inbox(self, instruction: str, note: str, password: str) -> str:
+        """Put an encrypted change request where the senior coder picks it up."""
+        if not password:
+            raise GitHubError("DB_KEY is needed to encrypt the inbox")
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+        path = f"inbox/{stamp}.b64"
+        payload = json.dumps(
+            {
+                "from": "hamdam",
+                "created": stamp,
+                "instruction": instruction[:4000],
+                "note": (note or "")[:800],
+            },
+            ensure_ascii=False,
+        ).encode()
+        blob = base64.b64encode(encrypt_openssl(payload, password)).decode()
+        await self.ensure_branch("inbox", await self.default_branch())
+        await self.put_file(path, blob + "\n", "inbox", f"inbox: {instruction[:50]}")
+        return path
 
     async def delete_branch(self, branch: str) -> None:
         if not branch.startswith("dev/"):

@@ -6,6 +6,7 @@ until the owner taps the approve button in Telegram.
 """
 from __future__ import annotations
 
+import json
 import logging
 import time
 from typing import Any
@@ -14,6 +15,7 @@ from telethon import Button
 
 from ..ai.devagent import DevError, DevSession
 from ..ai.github import GitHubError, github_from_settings
+from ..ai.triage import classify, looks_like_change_request
 
 log = logging.getLogger(__name__)
 
@@ -47,12 +49,16 @@ async def cmd_dev(app: Any, event: Any, args: str) -> None:
     if not await _enabled(app):
         await app.reply(event, "توسعه‌ی خودکار خاموش است. `/dev on` را بزن.")
         return
+    await run_change(app, event, args)
+
+
+async def run_change(app: Any, event: Any, args: str) -> None:
     gh = github_from_settings(app.cfg)
     if gh is None:
         await app.reply(event, "`GH_TOKEN` یا `GH_REPO` در تنظیمات نیست.")
         return
 
-    notice = await app.reply(event, "⏳ در حال خواندن کد و نوشتن تغییر…")
+    await app.reply(event, "⏳ در حال خواندن کد و نوشتن تغییر…")
     try:
         result = await DevSession(gh, app.llm, args).run()
         branch = f"dev/{int(time.time())}"
@@ -195,4 +201,128 @@ async def on_dev_callback(app: Any, event: Any, data: str) -> bool:
         await app.send_owner(f"⚠️ ادغام ناموفق: {str(exc)[:400]}")
     finally:
         await gh.close()
+    return True
+
+
+# ------------------------------------------------------- natural-language triage
+async def triage_saved(app: Any, event: Any, text: str) -> bool:
+    """Hand a plain-language change request to the right worker.
+
+    Returns True when the message was consumed (so chat does not answer it).
+    """
+    text = (text or "").strip()
+    if not text or text.startswith("/"):
+        return False
+    pending = await app.db.get_setting("pending_change")
+    if pending:
+        await app.db.set_setting("pending_change", "")
+        try:
+            data = json.loads(pending)
+        except (ValueError, TypeError):
+            data = {}
+        age = time.time() - float(data.get("ts") or 0)
+        if age > 1800:
+            # the question is stale; treat this as a normal message
+            return False
+        base = str(data.get("instruction") or "")
+        await _decide(app, event, f"{base}\nتوضیح پوریا: {text}")
+        return True
+    if not getattr(app.cfg, "dev_enabled", True):
+        return False
+    if not await _enabled(app) or not looks_like_change_request(text):
+        return False
+    await _decide(app, event, text)
+    return True
+
+
+async def _decide(app: Any, event: Any, instruction: str) -> None:
+    note = await app.reply(event, "🤔 دارم می‌بینم این را خودم انجام بدهم یا بسپارم دست برنامه‌نویس ارشد…")
+    decision = await classify(app.llm, instruction)
+    log.info("triage: %s (%s)", decision.action, decision.summary[:80])
+    body = f"**تصمیم:** {_label(decision.action)}\n{decision.summary}".strip()
+    if decision.action == "self":
+        await app.edit(note[0], f"{body}\n\nخودم انجام می‌دهم.", parse_mode=None)
+        await run_change(app, event, instruction)
+        return
+    if decision.action == "relay":
+        gh = github_from_settings(app.cfg)
+        if gh is None:
+            await app.edit(note[0], "GitHub تنظیم نشده؛ نمی‌توانم بسپارم.", parse_mode=None)
+            return
+        try:
+            path = await gh.send_inbox(instruction, decision.summary, app.cfg.db_key)
+            await app.edit(
+                note[0],
+                f"{body}\n\n📨 فرستادم برای برنامه‌نویس ارشد. نتیجه را خبر می‌دهم.",
+                parse_mode=None,
+            )
+            log.info("inbox: %s", path)
+        except GitHubError as exc:
+            await app.edit(note[0], f"⚠️ صندوق پست باز نشد: {str(exc)[:200]}", parse_mode=None)
+        finally:
+            await gh.close()
+        return
+    # ask
+    question = decision.question or "دقیقاً چه رفتاری می‌خواهی؟"
+    await app.db.set_setting(
+        "pending_change",
+        json.dumps(
+            {"instruction": instruction[:4000], "ts": time.time()}, ensure_ascii=False
+        ),
+    )
+    await app.edit(note[0], f"{body}\n\n**سوال:** {question}", parse_mode=None)
+    await app.send(
+        app.owner_id,
+        "این کار را چه کسی انجام بدهد؟",
+        buttons=[[
+            Button.inline("خودت انجام بده", b"t:self"),
+            Button.inline("بسپار به برنامه‌نویس", b"t:relay"),
+            Button.inline("ولش کن", b"t:cancel"),
+        ]],
+    )
+
+
+def _label(action: str) -> str:
+    return {"self": "کار کوچک، خودم", "relay": "کار بزرگ، برنامه‌نویس ارشد"}.get(
+        action, "ابهام دارد"
+    )
+
+
+async def on_triage_callback(app: Any, event: Any, data: str) -> bool:
+    if not data.startswith("t:"):
+        return False
+    choice = data[2:]
+    pending = await app.db.get_setting("pending_change")
+    await app.db.set_setting("pending_change", "")
+    await event.answer()
+    if choice == "cancel":
+        await event.edit("باشه، رهاش کردم.")
+        return True
+    if not pending:
+        await event.edit("درخواست منقضی شده.")
+        return True
+    try:
+        instruction = str(json.loads(pending).get("instruction") or "")
+    except (ValueError, TypeError):
+        instruction = ""
+    if not instruction:
+        await event.edit("درخواست منقضی شده.")
+        return True
+    if choice == "relay":
+        gh = github_from_settings(app.cfg)
+        if gh is None:
+            await event.edit("GitHub تنظیم نشده.")
+            return True
+        try:
+            await gh.send_inbox(instruction, "به انتخاب پوریا", app.cfg.db_key)
+            await event.edit("📨 فرستادم برای برنامه‌نویس ارشد.")
+        except GitHubError as exc:
+            await event.edit(f"⚠️ {str(exc)[:200]}")
+        finally:
+            await gh.close()
+        return True
+    if choice == "self":
+        await event.edit("خودم انجام می‌دهم.")
+        await run_change(app, event, instruction)
+        return True
     return True
