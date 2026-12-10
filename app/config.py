@@ -92,7 +92,7 @@ class Settings:
     dm_max_per_hour: int = 40
     owner_active_pause: float = 600.0  # seconds to stay quiet after the owner replies
     dm_bot_notice: bool = True
-    dm_notice_text: str = "🤖 همدم (ربات دستیار پوریا) — ساخته‌شده توسط پوریا"
+    dm_notice_text: str = "🤖 همدم (ربات دستیار پوریا)"
     dm_cooldown: float = 6.0
     reply_delay_min: float = 1.2
     reply_delay_max: float = 4.0
@@ -203,7 +203,7 @@ class Settings:
             owner_active_pause=_float("OWNER_ACTIVE_PAUSE", 600.0),
             dm_bot_notice=_bool("DM_BOT_NOTICE", True),
             dm_notice_text=_str(
-                "DM_NOTICE_TEXT", "🤖 همدم (ربات دستیار پوریا) — ساخته‌شده توسط پوریا"
+                "DM_NOTICE_TEXT", "🤖 همدم (ربات دستیار پوریا)"
             ),
             dm_cooldown=_float("DM_COOLDOWN", 6.0),
             reply_delay_min=_float("REPLY_DELAY_MIN", 1.2),
@@ -224,4 +224,9 @@ class Settings:
             log_level=_str("LOG_LEVEL", "INFO").upper(),
             health_port=_int("HEALTH_PORT", _int("PORT", 0)),
             allow_memory_tools=_bool("ALLOW_MEMORY_TOOLS", True),
+            session_file=_str("SESSION_FILE", "data/hamdam.session"),
+            gh_token=_str("GH_TOKEN"),
+            gh_repo=_str("GH_REPO"),
+            db_key=_str("DB_KEY"),
+            dev_enabled=_bool("DEV_ENABLED", True),
         )
