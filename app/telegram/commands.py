@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from ..ai.persona import summary_prompt
+from . import dev
 from ..config import Settings
 from ..utils import extract_json, fmt_duration, parse_when, short_number, tzinfo
 
@@ -43,6 +44,10 @@ ALIASES = {
     "ایدی": "id",
     "بهترین": "best",
     "مغز": "brain",
+    "توسعه": "dev",
+    "لاگ": "logs",
+    "ریستارت": "restart",
+    "بازگشت": "rollback",
 }
 
 HELP = """**راهنمای همدم**
@@ -72,6 +77,10 @@ HELP = """**راهنمای همدم**
 `/brain` وضعیت دو مدل و مسیریابی — `/best on|off` مسیریابی هوشمند
 `/search on|off` — `/voice on|off`
 `/stats` مصرف و وضعیت — `/backup` فایل پشتیبان
+
+**خودت رو تغییر بده**
+`/dev <دستور>` ساخت تغییر با تست و دکمه تأیید — `/dev on|off`
+`/logs` لاگ اجرای گیت‌هاب — `/restart` اجرای تازه — `/rollback` بازگشت
 """
 
 
@@ -504,4 +513,8 @@ HANDLERS = {
     "brain": cmd_brain,
     "voice": cmd_voice,
     "search": cmd_search,
+    "dev": dev.cmd_dev,
+    "logs": dev.cmd_logs,
+    "restart": dev.cmd_restart,
+    "rollback": dev.cmd_rollback,
 }

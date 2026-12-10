@@ -118,6 +118,12 @@ class Settings:
     health_port: int = 0
     allow_memory_tools: bool = True
 
+    # --- self development (owner only) ---------------------------------------
+    gh_token: str = ""
+    gh_repo: str = ""
+    db_key: str = ""
+    dev_enabled: bool = True
+
     # --- derived --------------------------------------------------------------
     @property
     def db_file(self) -> Path:

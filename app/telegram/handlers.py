@@ -347,6 +347,11 @@ async def on_callback(app: Any, event: Any) -> None:
         data = (event.data or b"").decode()
     except Exception:  # noqa: BLE001
         return
+    if data.startswith("d:"):
+        from . import dev
+
+        if await dev.on_dev_callback(app, event, data):
+            return
     if data.startswith("x:"):
         suggestion_id = _int(data[2:])
         if suggestion_id:
