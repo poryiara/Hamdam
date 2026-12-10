@@ -1,0 +1,460 @@
+"""Slash commands available in the Saved Messages chat."""
+from __future__ import annotations
+
+import asyncio
+import html
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from ..ai.persona import summary_prompt
+from ..config import Settings
+from ..utils import extract_json, fmt_duration, parse_when, short_number, tzinfo
+
+ALIASES = {
+    "start": "help",
+    "راهنما": "help",
+    "کمک": "help",
+    "مدل": "model",
+    "شخصیت": "persona",
+    "حافظه": "memory",
+    "فراموش": "forget",
+    "یادگیری": "learn",
+    "یادبگیر": "learn",
+    "سبک": "style",
+    "حالت": "mode",
+    "کی": "who",
+    "پروفایل": "who",
+    "یادداشت": "note",
+    "خلاصه": "summary",
+    "ریست": "reset",
+    "نو": "reset",
+    "یادآور": "remind",
+    "یادآورها": "reminders",
+    "آمار": "stats",
+    "وضعیت": "stats",
+    "فهرست": "chats",
+    "گفتگوها": "chats",
+    "پشتیبان": "backup",
+    "تنظیمات": "settings",
+    "صدا": "voice",
+    "جستجو": "search",
+    "ایدی": "id",
+}
+
+HELP = """**راهنمای همدم**
+
+**گفتگو**
+`/reset` پاک کردن تاریخچه این چت (حافظه می‌ماند)
+`/summary [chat_id]` ساخت خلاصه از گفتگو
+`/chats` فهرست گفتگوهای ذخیره‌شده
+`/id` شناسه این چت
+
+**حافظه و شخصیت**
+`/memory` دیدن خاطره‌ها — `/memory add متن`
+`/forget <id>` یا `/forget all`
+`/learn [تعداد]` خواندن پیام‌های ذخیره‌شده و ساختن حافظه
+`/style` یادگیری سبک نوشتاری تو
+`/persona متن…` یا `/persona reset`
+
+**دایرکت‌ها**
+`/mode auto|suggest|off|ghost [chat_id]`
+`/who <chat_id>` اطلاعات یک گفتگو
+`/note <chat_id> متن` یادداشت درباره یک نفر
+`/suggest` حالت تأیید دستی: پاسخ پیشنهاد می‌شود، با دکمه می‌فرستی
+
+**ابزارها**
+`/remind 30m متن` یادآور — `/reminders` فهرست
+`/model [نام]` تعویض مدل — `/model list` مدل‌های رایگان
+`/search on|off` — `/voice on|off`
+`/stats` مصرف و وضعیت — `/backup` فایل پشتیبان
+"""
+
+
+async def dispatch(app: Any, event: Any) -> bool:
+    raw = (event.message.message or "").strip()
+    if not raw.startswith("/"):
+        return False
+    head, _, rest = raw.partition(" ")
+    name = head[1:].split("@", 1)[0].strip().lower()
+    name = ALIASES.get(name, name)
+    args = rest.strip()
+    handler = HANDLERS.get(name)
+    if handler is None:
+        await app.reply(
+            event,
+            "این دستور را نمی‌شناسم. `/help` را بزن.",
+        )
+        return True
+    try:
+        await handler(app, event, args)
+    except Exception as exc:  # noqa: BLE001
+        await app.reply(event, f"⚠️ خطا در `/{name}`: {str(exc)[:300]}")
+    return True
+
+
+# ------------------------------------------------------------------- commands
+async def cmd_help(app: Any, event: Any, args: str) -> None:
+    await app.reply(event, HELP)
+
+
+async def cmd_ping(app: Any, event: Any, args: str) -> None:
+    started = time.perf_counter()
+    sent = await app.send(app.owner_id, "…")
+    latency = (time.perf_counter() - started) * 1000
+    if sent:
+        await app.edit(sent[0], f"🏓 پونگ — {latency:.0f}ms", parse_mode=None)
+
+
+async def cmd_id(app: Any, event: Any, args: str) -> None:
+    await app.reply(
+        event,
+        f"chat_id: `{int(event.chat_id)}`\nuser_id: `{int(event.sender_id or 0)}`\n"
+        f"msg_id: `{int(event.message.id)}`",
+    )
+
+
+async def cmd_model(app: Any, event: Any, args: str) -> None:
+    if not args:
+        current = await app.llm.resolve_model()
+        await app.reply(
+            event,
+            f"مدل فعلی: `{current}`\n"
+            f"سقف توکن: `{app.cfg.max_tokens}`\n"
+            "برای تغییر: `/model openai/gpt-4o-mini`\n"
+            "برای دیدن گزینه‌های رایگان: `/model list`",
+        )
+        return
+    if args.lower() in {"list", "لیست"}:
+        models = await app.llm.list_models(refresh=True)
+        free = [str(m["id"]) for m in models if str(m.get("id", "")).endswith(":free")]
+        if not free:
+            await app.reply(event, "فهرست مدل‌ها در دسترس نیست.")
+            return
+        lines = "\n".join(f"`{m}`" for m in free[:35])
+        await app.reply(event, f"**مدل‌های رایگان ({len(free)}):**\n{lines}")
+        return
+    app.llm.set_model(args)
+    await app.db.set_setting("model", args)
+    await app.reply(event, f"مدل روی `{args}` تنظیم شد.")
+
+
+async def cmd_persona(app: Any, event: Any, args: str) -> None:
+    if not args:
+        current = await app.db.get_setting("persona_extra")
+        await app.reply(
+            event,
+            f"**دستور شخصیت فعلی:**\n{current or '—'}\n\n"
+            "برای تغییر: `/persona متن دستور`\nبرای حذف: `/persona reset`",
+        )
+        return
+    if args.lower() in {"reset", "پاک"}:
+        await app.db.set_setting("persona_extra", "")
+        await app.reply(event, "دستور شخصیت پاک شد.")
+        return
+    await app.db.set_setting("persona_extra", args[:2500])
+    await app.reply(event, "دستور شخصیت ذخیره شد و از پیام بعدی اعمال می‌شود.")
+
+
+async def cmd_memory(app: Any, event: Any, args: str) -> None:
+    if args.lower().startswith(("add ", "اضافه ")):
+        fact = args.split(" ", 1)[1].strip()
+        if await app.db.add_memory(fact, None, "manual"):
+            await app.reply(event, "به حافظه اضافه شد.")
+        else:
+            await app.reply(event, "این را از قبل می‌دانستم.")
+        return
+    rows = await app.db.memories(None, limit=80)
+    if not rows:
+        await app.reply(event, "حافظه خالی است. `/learn` را بزن یا `/memory add متن`.")
+        return
+    lines = [f"`{r['id']}` — {html.escape(str(r['text']))[:300]}" for r in rows[:50]]
+    await app.reply(event, "**حافظه‌ها:**\n" + "\n".join(lines))
+
+
+async def cmd_forget(app: Any, event: Any, args: str) -> None:
+    if not args:
+        await app.reply(event, "`/forget <id>` یا `/forget all`")
+        return
+    if args.lower() in {"all", "همه"}:
+        count = await app.db.clear_memories(None)
+        await app.reply(event, f"{count} مورد از حافظه پاک شد.")
+        return
+    try:
+        memory_id = int(args)
+    except ValueError:
+        await app.reply(event, "شناسه باید عدد باشد.")
+        return
+    await app.reply(event, "پاک شد." if await app.db.delete_memory(memory_id) else "پیدا نشد.")
+
+
+async def cmd_learn(app: Any, event: Any, args: str) -> None:
+    limit = 150
+    if args.strip().isdigit():
+        limit = max(20, min(500, int(args.strip())))
+    await app.reply(event, f"⏳ در حال خواندن {limit} پیام آخر و ساختن حافظه…")
+    summary = await app.memory.learn_from_saved(app.owner_id, limit)
+    await app.reply(
+        event,
+        f"✅ {summary.get('facts', 0)} خاطره جدید ذخیره شد.\n\n"
+        f"**خلاصه:**\n{summary.get('summary') or '—'}",
+    )
+
+
+async def cmd_style(app: Any, event: Any, args: str) -> None:
+    notes = await app.memory.refresh_style()
+    if not notes:
+        await app.reply(
+            event,
+            "نمونه کافی از نوشته‌های تو ندارم. چند پیام در دایرکت‌ها یا گروه‌ها بنویس یا "
+            "در همین چت حرف بزن، بعد دوباره `/style` را بزن.",
+        )
+        return
+    await app.reply(event, f"**سبک نوشتاری تو:**\n{notes[:2500]}")
+
+
+async def cmd_mode(app: Any, event: Any, args: str) -> None:
+    valid = {"auto", "suggest", "off", "ghost"}
+    if not args:
+        default = await app.db.get_setting("dm_mode", app.cfg.dm_mode)
+        await app.reply(
+            event,
+            f"حالت پیش‌فرض دایرکت: `{default}`\n"
+            "`/mode auto` پاسخ خودکار — `/mode suggest` تأیید دستی\n"
+            "`/mode ghost` جواب با لحن خودت — `/mode off` خاموش\n"
+            "برای یک نفر خاص: `/mode <chat_id> suggest`",
+        )
+        return
+    tokens = args.split()
+    mode = next((t.lower() for t in tokens if t.lower() in valid), "")
+    chat_token = next((t for t in tokens if t.lstrip("-").isdigit()), "")
+    if not mode:
+        await app.reply(event, "حالت‌های مجاز: `auto`, `suggest`, `off`, `ghost`")
+        return
+    if chat_token:
+        chat_id = int(chat_token)
+        await app.db.set_profile_mode(chat_id, mode)
+        profile = await app.db.profile(chat_id)
+        await app.reply(
+            event, f"حالت `{mode}` برای `{chat_id}` ({profile.get('title') or '—'}) تنظیم شد."
+        )
+        return
+    app.cfg.dm_mode = mode
+    await app.db.set_setting("dm_mode", mode)
+    await app.reply(event, f"حالت پیش‌فرض دایرکت روی `{mode}` تنظیم شد.")
+
+
+async def cmd_who(app: Any, event: Any, args: str) -> None:
+    chat_id = _parse_id(args) or (int(event.chat_id) if event.is_private else 0)
+    if not chat_id:
+        await app.reply(event, "`/who <chat_id>`")
+        return
+    profile = await app.db.profile(chat_id)
+    if not profile:
+        await app.reply(event, f"برای `{chat_id}` چیزی ذخیره نشده.")
+        return
+    last_seen = (
+        datetime.fromtimestamp(float(profile["last_seen"]), tzinfo(app.cfg.timezone)).strftime(
+            "%Y-%m-%d %H:%M"
+        )
+        if profile.get("last_seen")
+        else "—"
+    )
+    await app.reply(
+        event,
+        f"**{profile.get('title') or chat_id}**\n"
+        f"id: `{chat_id}`\nusername: @{profile.get('username') or '—'}\n"
+        f"حالت: `{profile.get('mode') or 'پیش‌فرض'}`\n"
+        f"پیام‌ها: `{profile.get('msg_count') or 0}` — آخرین: {last_seen}\n"
+        f"یادداشت: {profile.get('notes') or '—'}",
+    )
+
+
+async def cmd_note(app: Any, event: Any, args: str) -> None:
+    chat_id = _parse_id(args.split(" ", 1)[0]) if args else 0
+    note = args.split(" ", 1)[1].strip() if " " in args else ""
+    if not chat_id or not note:
+        await app.reply(event, "`/note <chat_id> متن یادداشت`")
+        return
+    await app.db.set_profile_notes(chat_id, note)
+    await app.reply(event, "یادداشت ذخیره شد.")
+
+
+async def cmd_summary(app: Any, event: Any, args: str) -> None:
+    chat_id = _parse_id(args) or int(event.chat_id)
+    await app.reply(event, "⏳ در حال خلاصه‌سازی…")
+    result = await app.memory.summarize_now(chat_id, 90)
+    if not result.get("summary"):
+        await app.reply(event, "چیزی برای خلاصه کردن پیدا نشد.")
+        return
+    facts = result.get("facts", 0)
+    await app.reply(
+        event,
+        f"**خلاصه:**\n{result['summary']}\n\n{facts} خاطره تازه ثبت شد.",
+    )
+
+
+async def cmd_reset(app: Any, event: Any, args: str) -> None:
+    chat_id = _parse_id(args) or int(event.chat_id)
+    removed = await app.db.clear_messages(chat_id)
+    await app.db.set_summary(chat_id, "", 0)
+    await app.reply(event, f"{removed} پیام از تاریخچه `{chat_id}` پاک شد. حافظه دست‌نخورده است.")
+
+
+async def cmd_remind(app: Any, event: Any, args: str) -> None:
+    if not args:
+        await app.reply(event, "`/remind 30m متن` یا `/remind ساعت 18:30 متن`")
+        return
+    tokens = args.split()
+    when, text = None, ""
+    for size in (3, 2, 1):
+        if size > len(tokens):
+            continue
+        candidate = " ".join(tokens[:size])
+        parsed = parse_when(candidate, tz_name=app.cfg.timezone)
+        if parsed:
+            when, text = parsed, " ".join(tokens[size:]).strip()
+            break
+    if when is None:
+        parsed = parse_when(args, tz_name=app.cfg.timezone)
+        if parsed:
+            when, text = parsed, args
+    if when is None:
+        await app.reply(event, "زمان را نفهمیدم. مثال: `/remind 45m تماس با علی`")
+        return
+    text = text or "یادآوری"
+    due = datetime.fromtimestamp(when, tzinfo(app.cfg.timezone))
+    await app.db.add_reminder(int(event.chat_id), text, when)
+    await app.reply(event, f"⏰ ثبت شد: {due:%Y-%m-%d %H:%M} — {text}")
+
+
+async def cmd_reminders(app: Any, event: Any, args: str) -> None:
+    if args == "del" or args.startswith("del "):
+        reminder_id = _parse_id(args.split(" ", 1)[1]) if " " in args else 0
+        if reminder_id and await app.db.delete_reminder(reminder_id, int(event.chat_id)):
+            await app.reply(event, "یادآور حذف شد.")
+        else:
+            await app.reply(event, "پیدا نشد.")
+        return
+    rows = await app.db.pending_reminders(int(event.chat_id))
+    if not rows:
+        await app.reply(event, "یادآور فعالی نداری.")
+        return
+    lines = []
+    for row in rows:
+        due = datetime.fromtimestamp(float(row["due_at"]), tzinfo(app.cfg.timezone))
+        lines.append(f"`{row['id']}` — {due:%m/%d %H:%M} — {row['text']}")
+    await app.reply(event, "**یادآورها:**\n" + "\n".join(lines))
+
+
+async def cmd_stats(app: Any, event: Any, args: str) -> None:
+    usage = await app.db.usage_stats()
+    total_messages = 0
+    for row in await app.db.iter_all_chats():
+        total_messages += int(row["c"])
+    uptime = fmt_duration(time.time() - app.started_at)
+    model = await app.llm.resolve_model()
+    await app.reply(
+        event,
+        f"**وضعیت**\n"
+        f"مدل: `{model}`\n"
+        f"مدت اجرا: {uptime}\n"
+        f"پیام‌های ذخیره‌شده: {short_number(total_messages)}\n"
+        f"درخواست‌های مدل: {usage['calls']}\n"
+        f"توکن ورودی/خروجی: {short_number(usage['prompt_tokens'])} / {short_number(usage['completion_tokens'])}\n"
+        f"پاسخ‌ها: {app.STATS['answered']} — پیشنهادها: {app.STATS['suggested']} — خطاها: {app.STATS['errors']}",
+    )
+
+
+async def cmd_chats(app: Any, event: Any, args: str) -> None:
+    rows = await app.db.iter_all_chats()
+    if not rows:
+        await app.reply(event, "هنوز گفتگویی ذخیره نشده.")
+        return
+    lines = []
+    for row in rows[:25]:
+        profile = await app.db.profile(int(row["chat_id"]))
+        title = profile.get("title") or str(row["chat_id"])
+        lines.append(f"`{row['chat_id']}` — {html.escape(str(title))[:40]} ({row['c']})")
+    await app.reply(event, "**گفتگوها:**\n" + "\n".join(lines))
+
+
+async def cmd_backup(app: Any, event: Any, args: str) -> None:
+    await app.db.checkpoint()
+    path = Path(app.db.path)
+    await app.send(app.owner_id, "⏳ در حال ارسال پشتیبان…")
+    await app.client.send_file(
+        await app.entity(app.owner_id), str(path), caption=f"پشتیبان دیتابیس — {datetime.now():%Y-%m-%d %H:%M}"
+    )
+
+
+async def cmd_settings(app: Any, event: Any, args: str) -> None:
+    cfg: Settings = app.cfg
+    model = await app.llm.resolve_model()
+    await app.reply(
+        event,
+        f"**تنظیمات**\n"
+        f"API: `{cfg.base_url}` — کلید: `{cfg.masked_key}`\n"
+        f"مدل: `{model}` — vision: `{cfg.vision_model or 'auto'}`\n"
+        f"حالت دایرکت: `{await app.db.get_setting('dm_mode', cfg.dm_mode)}`\n"
+        f"گروه: `{cfg.group_mode}`\n"
+        f"جستجوی وب: `{'روشن' if cfg.search else 'خاموش'}` — صدا: `{'روشن' if cfg.voice_replies else 'خاموش'}`\n"
+        f"استریم: `{'روشن' if cfg.stream_replies else 'خاموش'}` — تأخیر: {cfg.reply_delay_min}–{cfg.reply_delay_max}s\n"
+        f"region: `{cfg.timezone}` — DB: `{cfg.db_file}`",
+    )
+
+
+async def cmd_voice(app: Any, event: Any, args: str) -> None:
+    await _toggle(app, event, args, "voice_replies", "پاسخ صوتی")
+
+
+async def cmd_search(app: Any, event: Any, args: str) -> None:
+    await _toggle(app, event, args, "search", "جستجوی وب")
+
+
+async def _toggle(app: Any, event: Any, args: str, attr: str, label: str) -> None:
+    value = args.strip().lower()
+    if value in {"on", "روشن", "1", "true"}:
+        setattr(app.cfg, attr, True)
+    elif value in {"off", "خاموش", "0", "false"}:
+        setattr(app.cfg, attr, False)
+    else:
+        setattr(app.cfg, attr, not getattr(app.cfg, attr))
+    await app.db.set_setting(attr, "1" if getattr(app.cfg, attr) else "0")
+    await app.reply(event, f"{label}: {'روشن' if getattr(app.cfg, attr) else 'خاموش'}")
+
+
+def _parse_id(raw: str) -> int:
+    token = (raw or "").strip().split(" ")[0]
+    token = token.replace("`", "").strip()
+    try:
+        return int(token)
+    except ValueError:
+        return 0
+
+
+HANDLERS = {
+    "help": cmd_help,
+    "ping": cmd_ping,
+    "id": cmd_id,
+    "model": cmd_model,
+    "persona": cmd_persona,
+    "memory": cmd_memory,
+    "forget": cmd_forget,
+    "learn": cmd_learn,
+    "style": cmd_style,
+    "mode": cmd_mode,
+    "who": cmd_who,
+    "note": cmd_note,
+    "summary": cmd_summary,
+    "reset": cmd_reset,
+    "remind": cmd_remind,
+    "reminders": cmd_reminders,
+    "stats": cmd_stats,
+    "chats": cmd_chats,
+    "backup": cmd_backup,
+    "settings": cmd_settings,
+    "voice": cmd_voice,
+    "search": cmd_search,
+}

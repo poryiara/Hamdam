@@ -1,0 +1,2 @@
+# voice replies (free, no API key): /voice on
+edge-tts>=6.1

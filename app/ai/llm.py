@@ -1,0 +1,507 @@
+"""Provider-agnostic LLM client (OpenRouter / any OpenAI-compatible endpoint)."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+import httpx
+
+from ..config import Settings
+
+log = logging.getLogger(__name__)
+
+ToolExecutor = Callable[[str, dict[str, Any]], Awaitable[str]]
+TokenCallback = Callable[[str], Awaitable[None]]
+
+FREE_PREFERENCES = (
+    "deepseek/deepseek-chat",
+    "deepseek/deepseek-v3",
+    "qwen/qwen3",
+    "z-ai/glm",
+    "meta-llama/llama-3.3-70b",
+    "google/gemini-2.0-flash",
+    "mistralai/mistral",
+)
+
+
+class LLMError(RuntimeError):
+    pass
+
+
+@dataclass(slots=True)
+class ToolCall:
+    id: str
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass(slots=True)
+class LLMResult:
+    text: str = ""
+    model: str = ""
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    error: str = ""
+
+
+class LLM:
+    def __init__(self, cfg: Settings) -> None:
+        self.cfg = cfg
+        self.model = cfg.model
+        self._client = httpx.AsyncClient(
+            timeout=httpx.Timeout(90.0, connect=15.0),
+            limits=httpx.Limits(max_connections=8, max_keepalive_connections=4),
+            headers={
+                "Authorization": f"Bearer {cfg.api_key}",
+                "Content-Type": "application/json",
+                "HTTP-Referer": cfg.site_url,
+                "X-Title": cfg.app_name,
+            },
+        )
+        self._models_cache: list[dict[str, Any]] | None = None
+        self._resolved: str = "" if cfg.model == "auto" else cfg.model
+        self._vision_resolved: str = cfg.vision_model
+
+    # ----------------------------------------------------------------- helpers
+    @property
+    def is_openrouter(self) -> bool:
+        return "openrouter.ai" in self.cfg.base_url
+
+    async def close(self) -> None:
+        await self._client.aclose()
+
+    async def list_models(self, refresh: bool = False) -> list[dict[str, Any]]:
+        if self._models_cache is not None and not refresh:
+            return self._models_cache
+        try:
+            resp = await self._client.get(f"{self.cfg.base_url}/models", timeout=30)
+            resp.raise_for_status()
+            data = resp.json().get("data", [])
+            self._models_cache = [m for m in data if isinstance(m, dict) and m.get("id")]
+        except Exception as exc:  # noqa: BLE001 - model list is a nice-to-have
+            log.warning("could not fetch model list: %s", exc)
+            self._models_cache = []
+        return self._models_cache
+
+    async def resolve_model(self) -> str:
+        """Pick a sensible default: an explicit model, or the best free one."""
+        if self._resolved:
+            return self._resolved
+        if not self.is_openrouter:
+            models = await self.list_models()
+            for model in models:
+                model_id = str(model.get("id") or "")
+                if model_id:
+                    self._resolved = model_id
+                    log.info("auto-selected model from provider list: %s", model_id)
+                    return model_id
+            raise LLMError("MODEL is 'auto' and the provider has no /models list. Set MODEL in .env.")
+        models = await self.list_models()
+        text_models = [
+            m
+            for m in models
+            if "text" in str(m.get("architecture", {}).get("output_modalities", ["text"]))
+            or "text" in str(m.get("architecture", {}).get("modality", "text"))
+        ]
+        free = [m for m in text_models if str(m["id"]).endswith(":free")]
+        for pref in FREE_PREFERENCES:
+            for model in free:
+                if str(model["id"]).startswith(pref):
+                    self._resolved = str(model["id"])
+                    log.info("auto-selected free model: %s", self._resolved)
+                    return self._resolved
+        if free:
+            self._resolved = str(free[0]["id"])
+            log.info("auto-selected first free model: %s", self._resolved)
+            return self._resolved
+        self._resolved = "meta-llama/llama-3.3-70b-instruct:free"
+        log.warning("no free model found, falling back to %s", self._resolved)
+        return self._resolved
+
+    async def resolve_vision_model(self) -> str:
+        """Pick a model that can actually see images."""
+        if self._vision_resolved:
+            return self._vision_resolved
+        models = await self.list_models()
+        free = [
+            m
+            for m in models
+            if str(m.get("id", "")).endswith(":free")
+            and "image" in str(m.get("architecture", {}).get("input_modalities", []))
+        ]
+        for pref in ("google/gemini", "qwen/qwen2.5-vl", "qwen/qwen3-vl", "meta-llama/llama-3.2", "mistralai/pixtral"):
+            for model in free:
+                if str(model["id"]).startswith(pref):
+                    self._vision_resolved = str(model["id"])
+                    log.info("vision model: %s", self._vision_resolved)
+                    return self._vision_resolved
+        if free:
+            self._vision_resolved = str(free[0]["id"])
+            log.info("vision model: %s", self._vision_resolved)
+            return self._vision_resolved
+        return await self.resolve_model()
+
+    def set_model(self, model: str) -> None:
+        self.model = model
+        self._resolved = "" if model == "auto" else model
+
+    def _candidates(self, model: str | None) -> list[str]:
+        chain: list[str] = []
+        for candidate in [model or self.model, *self.cfg.fallback_models]:
+            if candidate and candidate not in chain:
+                chain.append(candidate)
+        if not chain or chain == ["auto"]:
+            chain = ["auto"]
+        return chain
+
+    # -------------------------------------------------------------------- core
+    async def chat(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        model: str | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        tool_executor: ToolExecutor | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        on_token: TokenCallback | None = None,
+        max_tool_rounds: int = 3,
+    ) -> LLMResult:
+        working = [dict(m) for m in messages]
+        total_prompt = total_completion = 0
+        last_error = ""
+        used_model = ""
+
+        for round_index in range(max_tool_rounds + 1):
+            try:
+                result = await self._request(
+                    working,
+                    model=model,
+                    tools=tools if tool_executor and round_index < max_tool_rounds else None,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    on_token=on_token if round_index == 0 else None,
+                )
+            except LLMError as exc:
+                last_error = str(exc)
+                raise
+            used_model = result.model
+            total_prompt += result.prompt_tokens
+            total_completion += result.completion_tokens
+
+            if not result.tool_calls or not tool_executor:
+                result.prompt_tokens = total_prompt
+                result.completion_tokens = total_completion
+                return result
+
+            assistant_msg: dict[str, Any] = {
+                "role": "assistant",
+                "content": result.text or "",
+                "tool_calls": [
+                    {
+                        "id": call.id,
+                        "type": "function",
+                        "function": {
+                            "name": call.name,
+                            "arguments": json.dumps(call.arguments, ensure_ascii=False),
+                        },
+                    }
+                    for call in result.tool_calls
+                ],
+            }
+            working.append(assistant_msg)
+            for call in result.tool_calls:
+                log.info("tool call: %s %s", call.name, call.arguments)
+                try:
+                    output = await tool_executor(call.name, call.arguments)
+                except Exception as exc:  # noqa: BLE001 - tools must never kill the reply
+                    output = f"tool error: {exc}"
+                working.append(
+                    {"role": "tool", "tool_call_id": call.id, "content": str(output)[:6000]}
+                )
+
+        return LLMResult(
+            text="",
+            model=used_model,
+            error=last_error or "tool loop exceeded",
+            prompt_tokens=total_prompt,
+            completion_tokens=total_completion,
+        )
+
+    async def complete(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        model: str | None = None,
+        temperature: float = 0.3,
+        max_tokens: int = 700,
+    ) -> str:
+        result = await self.chat(
+            messages, model=model, temperature=temperature, max_tokens=max_tokens
+        )
+        return result.text.strip()
+
+    async def _request(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        model: str | None,
+        tools: list[dict[str, Any]] | None,
+        temperature: float | None,
+        max_tokens: int | None,
+        on_token: TokenCallback | None,
+    ) -> LLMResult:
+        candidates = self._candidates(model)
+        stream = bool(on_token) and self.cfg.stream_replies
+        last_error = ""
+
+        for candidate in candidates:
+            resolved = await self.resolve_model() if candidate == "auto" else candidate
+            payload: dict[str, Any] = {
+                "model": resolved,
+                "messages": messages,
+                "temperature": self.cfg.temperature if temperature is None else temperature,
+                "max_tokens": max_tokens or self.cfg.max_tokens,
+            }
+            if tools:
+                payload["tools"] = tools
+                payload["tool_choice"] = "auto"
+            if stream:
+                payload["stream"] = True
+
+            for attempt in range(3):
+                try:
+                    if stream:
+                        return await self._stream(payload, resolved, on_token)
+                    return await self._once(payload, resolved)
+                except _BadModel as exc:
+                    last_error = str(exc)
+                    log.warning("model %s rejected (%s), trying next", resolved, exc)
+                    break
+                except _Retryable as exc:
+                    last_error = str(exc)
+                    log.warning("retry %s/%s for %s: %s", attempt + 1, 3, resolved, exc)
+                    await asyncio.sleep(1.2 * (attempt + 1))
+                except httpx.HTTPError as exc:
+                    last_error = str(exc)
+                    await asyncio.sleep(1.0 * (attempt + 1))
+
+        raise LLMError(last_error or "all model candidates failed")
+
+    async def _once(self, payload: dict[str, Any], model: str) -> LLMResult:
+        resp = await self._client.post(f"{self.cfg.base_url}/chat/completions", json=payload)
+        self._check(resp)
+        data = resp.json()
+        choice = (data.get("choices") or [{}])[0]
+        message = choice.get("message") or {}
+        usage = data.get("usage") or {}
+        text = _content_to_text(message.get("content"))
+        calls = _parse_tool_calls(message.get("tool_calls") or [])
+        return LLMResult(
+            text=text,
+            model=data.get("model") or model,
+            tool_calls=calls,
+            prompt_tokens=int(usage.get("prompt_tokens") or 0),
+            completion_tokens=int(usage.get("completion_tokens") or 0),
+        )
+
+    async def _stream(
+        self, payload: dict[str, Any], model: str, on_token: TokenCallback
+    ) -> LLMResult:
+        chunks: list[str] = []
+        calls: dict[int, dict[str, Any]] = {}
+        prompt_tokens = completion_tokens = 0
+        resolved_model = model
+
+        async with self._client.stream(
+            "POST", f"{self.cfg.base_url}/chat/completions", json=payload
+        ) as resp:
+            if resp.status_code >= 400:
+                body = (await resp.aread()).decode("utf-8", "ignore")
+                self._raise_for(resp.status_code, body)
+            async for line in resp.aiter_lines():
+                if not line or not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    obj = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                if obj.get("error"):
+                    raise _Retryable(str(obj["error"])[:300])
+                resolved_model = obj.get("model") or resolved_model
+                usage = obj.get("usage") or {}
+                if usage:
+                    prompt_tokens = int(usage.get("prompt_tokens") or prompt_tokens)
+                    completion_tokens = int(usage.get("completion_tokens") or completion_tokens)
+                for choice in obj.get("choices") or []:
+                    delta = choice.get("delta") or {}
+                    piece = delta.get("content")
+                    if isinstance(piece, list):
+                        piece = _content_to_text(piece)
+                    if piece:
+                        chunks.append(piece)
+                        await on_token(piece)
+                    for raw_call in delta.get("tool_calls") or []:
+                        index = int(raw_call.get("index", 0))
+                        slot = calls.setdefault(
+                            index,
+                            {"id": "", "name": "", "arguments": ""},
+                        )
+                        if raw_call.get("id"):
+                            slot["id"] = raw_call["id"]
+                        fn = raw_call.get("function") or {}
+                        if fn.get("name"):
+                            slot["name"] = fn["name"]
+                        if fn.get("arguments"):
+                            slot["arguments"] += fn["arguments"]
+
+        return LLMResult(
+            text="".join(chunks).strip(),
+            model=resolved_model,
+            tool_calls=_build_calls(calls.values()),
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+        )
+
+    @staticmethod
+    def _check(resp: httpx.Response) -> None:
+        if resp.status_code < 400:
+            return
+        LLM._raise_for(resp.status_code, resp.text)
+
+    @staticmethod
+    def _raise_for(status: int, body: str) -> None:
+        snippet = (body or "")[:400]
+        if status in {429, 500, 502, 503, 504, 524}:
+            raise _Retryable(f"HTTP {status}: {snippet}")
+        lowered = snippet.lower()
+        if status in {400, 404, 422} and any(
+            word in lowered for word in ("model", "not found", "no endpoints", "invalid model")
+        ):
+            raise _BadModel(f"HTTP {status}: {snippet}")
+        raise LLMError(f"HTTP {status}: {snippet}")
+
+    # ------------------------------------------------------------ transcription
+    async def transcribe(self, audio_path: Path) -> str:
+        provider = self.cfg.transcribe_provider
+        if provider in {"", "auto"}:
+            provider = "groq" if self.cfg.groq_api_key else "openai" if self.cfg.openai_api_key else "none"
+        if provider == "none":
+            return ""
+        if provider == "groq":
+            url, key = "https://api.groq.com/openai/v1/audio/transcriptions", self.cfg.groq_api_key
+            model = "whisper-large-v3-turbo"
+        else:
+            url, key = "https://api.openai.com/v1/audio/transcriptions", self.cfg.openai_api_key
+            model = "whisper-1"
+        if not key:
+            return ""
+        data = audio_path.read_bytes()
+        mime = {
+            ".ogg": "audio/ogg", ".oga": "audio/ogg", ".mp3": "audio/mpeg",
+            ".m4a": "audio/mp4", ".mp4": "video/mp4", ".wav": "audio/wav",
+            ".webm": "audio/webm", ".opus": "audio/ogg",
+        }.get(audio_path.suffix.lower(), "application/octet-stream")
+        try:
+            resp = await self._client.post(
+                url,
+                headers={"Authorization": f"Bearer {key}"},
+                files={"file": (audio_path.name, data, mime)},
+                data={"model": model, "response_format": "json"},
+                timeout=120,
+            )
+            resp.raise_for_status()
+            return str(resp.json().get("text") or "").strip()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("transcription failed: %s", exc)
+            return ""
+
+    async def vision(
+        self,
+        prompt: str,
+        image_b64: str,
+        mime: str = "image/jpeg",
+        *,
+        model: str | None = None,
+    ) -> LLMResult:
+        chosen = model or await self.resolve_vision_model()
+        content = [
+            {"type": "text", "text": prompt},
+            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{image_b64}"}},
+        ]
+        return await self.chat(
+            [{"role": "user", "content": content}],
+            model=chosen,
+            temperature=0.4,
+            max_tokens=800,
+        )
+
+
+class _Retryable(Exception):
+    pass
+
+
+class _BadModel(Exception):
+    pass
+
+
+def _content_to_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                parts.append(str(item.get("text") or ""))
+        return "".join(parts)
+    return ""
+
+
+def _parse_tool_calls(raw_calls: list[dict[str, Any]]) -> list[ToolCall]:
+    calls: list[ToolCall] = []
+    for index, raw in enumerate(raw_calls):
+        fn = raw.get("function") or {}
+        name = str(fn.get("name") or "").strip()
+        if not name:
+            continue
+        try:
+            args = json.loads(fn.get("arguments") or "{}")
+        except json.JSONDecodeError:
+            args = {}
+        calls.append(
+            ToolCall(
+                id=str(raw.get("id") or f"call_{index}_{int(time.time())}"),
+                name=name,
+                arguments=args if isinstance(args, dict) else {},
+            )
+        )
+    return calls
+
+
+def _build_calls(raw_calls) -> list[ToolCall]:
+    calls: list[ToolCall] = []
+    for index, raw in enumerate(raw_calls):
+        name = str(raw.get("name") or "").strip()
+        if not name:
+            continue
+        try:
+            args = json.loads(raw.get("arguments") or "{}")
+        except json.JSONDecodeError:
+            args = {}
+        calls.append(
+            ToolCall(
+                id=str(raw.get("id") or f"call_{index}_{int(time.time())}"),
+                name=name,
+                arguments=args if isinstance(args, dict) else {},
+            )
+        )
+    return calls

@@ -1,0 +1,365 @@
+"""Routing and the three conversation pipelines: saved chat, DMs, groups."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from typing import Any
+
+from telethon import Button, events
+from telethon.tl.types import Channel, Chat, User
+
+from ..ai.tools import Toolbox, ToolContext
+from ..utils import human_delay
+from . import commands, media
+
+log = logging.getLogger(__name__)
+
+
+def register(app: Any) -> None:
+    async def message_handler(event: Any) -> None:
+        await on_message(app, event)
+
+    async def callback_handler(event: Any) -> None:
+        await on_callback(app, event)
+
+    app.client.add_event_handler(message_handler, events.NewMessage())
+    app.client.add_event_handler(callback_handler, events.CallbackQuery())
+    log.info("handlers registered")
+
+
+# --------------------------------------------------------------------- routing
+async def on_message(app: Any, event: Any) -> None:
+    try:
+        await _route(app, event)
+    except Exception as exc:  # noqa: BLE001
+        app.STATS["errors"] += 1
+        log.exception("handler failed: %s", exc)
+
+
+async def _route(app: Any, event: Any) -> None:
+    message = event.message
+    if message is None:
+        return
+    if getattr(message, "action", None) is not None:  # joins, pins, calls
+        return
+    chat_id = int(event.chat_id)
+    text = (message.message or "").strip()
+    own_chat = chat_id == app.owner_id
+    recent = time.time() - 600
+    try:
+        is_recent = message.date.timestamp() >= recent
+    except Exception:  # noqa: BLE001
+        is_recent = True
+
+    if message.outgoing:
+        if own_chat:
+            if app.was_sent_by_me(chat_id, int(message.id), text):
+                return
+            app.STATS["seen"] += 1
+            await handle_saved(app, event)
+        elif text and not app.was_sent_by_me(chat_id, int(message.id), text):
+            # the owner typed this himself: useful for style learning
+            await app.db.add_message(chat_id, "owner", text, int(message.id))
+        return
+
+    if not is_recent:
+        return
+
+    if event.is_private:
+        app.STATS["seen"] += 1
+        await handle_dm(app, event)
+    elif event.is_group and app.cfg.group_mode != "off":
+        app.STATS["seen"] += 1
+        await handle_group(app, event)
+
+
+# ----------------------------------------------------------------- saved chat
+def _persona_extra(db_text: str) -> str:
+    if not db_text:
+        return ""
+    return f"\nدستور اضافه از صاحب حساب:\n{db_text[:2500]}\n"
+
+
+async def handle_saved(app: Any, event: Any) -> None:
+    message = event.message
+    text = (message.message or "").strip()
+
+    if text.startswith("/"):
+        if await commands.dispatch(app, event):
+            return
+
+    extra = await media.enrich(app, event)
+    if not text and not extra:
+        return
+    full_text = "\n".join(part for part in (text, extra) if part).strip()
+    if not full_text:
+        return
+
+    await app.db.add_message(app.owner_id, "user", full_text, int(message.id))
+
+    async with app.lock(app.owner_id):
+        placeholder = None
+        try:
+            if app.cfg.stream_replies:
+                sent = await app.send(app.owner_id, "▍", silent=True)
+                placeholder = sent[0] if sent else None
+            else:
+                async with app.typing(app.owner_id):
+                    await asyncio.sleep(0.6)
+            persona_extra = await app.db.get_setting("persona_extra")
+            messages = await app.memory.context_for(
+                app.owner_id,
+                kind="saved",
+                prompt_kwargs={},
+                extra_system=_persona_extra(persona_extra),
+            )
+            box = Toolbox(ToolContext(db=app.db, cfg=app.cfg, chat_id=app.owner_id, kind="saved"))
+            answer = await app.stream_answer(
+                app.owner_id,
+                messages,
+                tools=box.schemas(),
+                executor=box.execute,
+                placeholder=placeholder,
+            )
+        except Exception as exc:  # noqa: BLE001
+            app.STATS["errors"] += 1
+            log.exception("saved-chat failure: %s", exc)
+            error_text = f"⚠️ خطا در تولید پاسخ: {str(exc)[:300]}"
+            if placeholder is not None:
+                await app.edit(placeholder, error_text, parse_mode=None)
+            else:
+                await app.send(app.owner_id, error_text)
+            return
+
+    if not answer:
+        return
+    await app.db.add_message(app.owner_id, "assistant", answer)
+    app.STATS["answered"] += 1
+    asyncio.create_task(app.memory.maybe_summarize(app.owner_id))
+
+    if app.cfg.voice_replies and 0 < len(answer) < 900:
+        task = asyncio.create_task(media.send_voice(app, app.owner_id, answer))
+        app._background.append(task)
+
+
+# ------------------------------------------------------------------------ DMs
+async def handle_dm(app: Any, event: Any) -> None:
+    message = event.message
+    sender = await event.get_sender()
+    chat_id = int(event.chat_id)
+    text = (message.message or "").strip()
+
+    if getattr(sender, "bot", False):
+        return
+    title = _display_name(sender)
+    username = getattr(sender, "username", "") or ""
+
+    profile = await app.db.profile(chat_id)
+    mode = _resolve_mode(app, chat_id, profile)
+    is_new = int(profile.get("msg_count") or 0) == 0
+
+    await app.db.upsert_profile(chat_id, title=title, username=username)
+
+    if text.startswith("/"):
+        return
+
+    enriched = await media.enrich(app, event)
+    if not text and not enriched:
+        return
+    full_text = "\n".join(part for part in (text, enriched) if part).strip()
+    await app.db.add_message(chat_id, "user", full_text, int(message.id))
+
+    if mode == "off":
+        if is_new:
+            await app.send_owner(
+                f"👤 **پیام جدید از {title}** (@{username or '—'})\n\n{full_text[:600]}\n\n"
+                f"برای فعال‌کردن پاسخ خودکار: `/mode {chat_id} auto`"
+            )
+        return
+
+    if await app.db.assistant_replies_last_hour(chat_id) >= app.cfg.dm_max_per_hour:
+        log.info("hourly limit reached for %s", chat_id)
+        now = time.time()
+        if now - getattr(app, "_limit_notice", {}).get(chat_id, 0) > 3600:
+            app._limit_notice = getattr(app, "_limit_notice", {})
+            app._limit_notice[chat_id] = now
+            await app.send_owner(
+                f"⏸ به سقف {app.cfg.dm_max_per_hour} پاسخ در ساعت برای **{title}** رسیدم. "
+                "پیام‌هایش را خواندم و ذخیره کردم؛ اگر لازم است خودت جواب بده."
+            )
+        return
+
+    if mode == "suggest":
+        await _suggest(app, event, chat_id, title, full_text, mode)
+        return
+
+    kind = "ghost" if mode == "ghost" else "dm"
+    async with app.lock(chat_id):
+        try:
+            messages = await app.memory.context_for(chat_id, kind=kind, prompt_kwargs={})
+            box = Toolbox(ToolContext(db=app.db, cfg=app.cfg, chat_id=chat_id, kind=kind))
+            async with app.typing(chat_id):
+                await app.human_pause(chat_id, full_text)
+                result = await app.llm.chat(
+                    messages, tools=box.schemas(), tool_executor=box.execute
+                )
+            answer = (result.text or "").strip()
+        except Exception as exc:  # noqa: BLE001
+            app.STATS["errors"] += 1
+            log.exception("dm failure for %s: %s", chat_id, exc)
+            await app.send_owner(f"⚠️ پاسخ به {title} ناموفق بود: {str(exc)[:200]}")
+            return
+
+    if not answer:
+        return
+    try:
+        await event.mark_read()
+    except Exception:  # noqa: BLE001
+        pass
+    await app.send(chat_id, answer, reply_to=int(message.id))
+    await app.db.add_message(chat_id, "assistant", answer)
+    app.STATS["answered"] += 1
+
+    if mode == "ghost":
+        note = f"👻 به‌جای تو به **{title}** جواب دادم:\n\n{answer[:500]}"
+        if len(answer) > 500:
+            note += "\n…"
+        await app.send_owner(note)
+    asyncio.create_task(app.memory.maybe_summarize(chat_id))
+
+
+def _resolve_mode(app: Any, chat_id: int, profile: dict[str, Any]) -> str:
+    if chat_id in app.cfg.dm_blocklist:
+        return "off"
+    if app.cfg.dm_whitelist_only and chat_id not in app.cfg.dm_whitelist:
+        return "off"
+    mode = str(profile.get("mode") or "").strip().lower()
+    if mode in {"auto", "suggest", "off", "ghost"}:
+        return mode
+    if chat_id in app.cfg.dm_whitelist:
+        return "auto"
+    return app.cfg.dm_mode if app.cfg.dm_mode in {"auto", "suggest", "off", "ghost"} else "auto"
+
+
+async def _suggest(app: Any, event: Any, chat_id: int, title: str, incoming: str, mode: str) -> None:
+    kind = "ghost" if mode == "ghost" else "dm"
+    try:
+        messages = await app.memory.context_for(chat_id, kind=kind, prompt_kwargs={})
+        answer = await app.llm.complete(messages, temperature=0.7, max_tokens=600)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("suggestion failed: %s", exc)
+        answer = ""
+    answer = (answer or "").strip()
+    if not answer:
+        return
+    suggestion_id = await app.db.add_message(chat_id, "suggestion", answer, int(event.message.id))
+    body = (
+        f"💬 **پیشنهاد پاسخ به {title}**\n\n"
+        f"پیام او: {incoming[:400]}\n\n"
+        f"پاسخ پیشنهادی:\n{answer}"
+    )
+    await app.send_owner(
+        body,
+        buttons=[
+            [
+                Button.inline("ارسال ✅", f"s:{chat_id}:{suggestion_id}".encode()),
+                Button.inline("حذف ❌", f"x:{suggestion_id}".encode()),
+            ]
+        ],
+    )
+    app.STATS["suggested"] += 1
+
+
+# ---------------------------------------------------------------------- groups
+async def handle_group(app: Any, event: Any) -> None:
+    message = event.message
+    text = (message.message or "").strip()
+    username = (getattr(app.me, "username", "") or "").lower()
+    name = app.cfg.assistant_name
+    mentioned = (
+        bool(getattr(message, "mentioned", False))
+        or (bool(username) and f"@{username}" in text.lower())
+        or (bool(name) and name in text)
+    )
+    if not mentioned:
+        return
+    chat = await event.get_chat()
+    chat_id = int(event.chat_id)
+    if not text:
+        return
+
+    enriched = await media.enrich(app, event)
+    full_text = "\n".join(part for part in (text, enriched) if part).strip()
+    await app.db.add_message(chat_id, "user", full_text, int(message.id))
+    await app.db.upsert_profile(chat_id, title=_display_name(chat))
+
+    try:
+        async with app.lock(chat_id):
+            messages = await app.memory.context_for(chat_id, kind="group", prompt_kwargs={})
+            box = Toolbox(ToolContext(db=app.db, cfg=app.cfg, chat_id=chat_id, kind="group"))
+            async with app.typing(chat_id):
+                await asyncio.sleep(human_delay(0.8, 2.2, len(full_text)))
+                result = await app.llm.chat(
+                    messages, tools=box.schemas(), tool_executor=box.execute
+                )
+        answer = (result.text or "").strip()
+        if not answer:
+            return
+        await app.send(chat_id, answer, reply_to=int(message.id))
+        await app.db.add_message(chat_id, "assistant", answer)
+        app.STATS["answered"] += 1
+    except Exception as exc:  # noqa: BLE001
+        log.warning("group reply failed: %s", exc)
+
+
+# ------------------------------------------------------------------- callbacks
+async def on_callback(app: Any, event: Any) -> None:
+    try:
+        data = (event.data or b"").decode()
+    except Exception:  # noqa: BLE001
+        return
+    if data.startswith("x:"):
+        suggestion_id = _int(data[2:])
+        if suggestion_id:
+            await app.db.delete_message(suggestion_id)
+        await event.answer("حذف شد")
+        await event.delete()
+        return
+    if not data.startswith("s:"):
+        await event.answer()
+        return
+    _, chat_raw, id_raw = (data.split(":", 2) + ["", ""])[:3]
+    chat_id, suggestion_id = _int(chat_raw), _int(id_raw)
+    row = await app.db.message_by_id(suggestion_id) if suggestion_id else None
+    if not row or row.get("role") != "suggestion":
+        await event.answer("این پیشنهاد دیگر معتبر نیست")
+        return
+    try:
+        await app.send(chat_id, str(row["text"]), reply_to=int(row.get("msg_id") or 0) or None)
+        await app.db.set_message_role(suggestion_id, "assistant")
+        await event.answer("ارسال شد")
+        await event.edit(f"✅ ارسال شد:\n\n{str(row['text'])[:3000]}")
+        app.STATS["answered"] += 1
+    except Exception as exc:  # noqa: BLE001
+        log.warning("send suggestion failed: %s", exc)
+        await event.answer(f"خطا: {str(exc)[:150]}")
+
+
+# -------------------------------------------------------------------- helpers
+def _display_name(entity: Any) -> str:
+    if entity is None:
+        return "ناشناس"
+    if isinstance(entity, User):
+        name = " ".join(part for part in [entity.first_name, entity.last_name] if part).strip()
+        return name or (entity.username or str(entity.id))
+    if isinstance(entity, (Chat, Channel)):
+        return entity.title or str(entity.id)
+    return str(getattr(entity, "title", "") or getattr(entity, "id", "ناشناس"))
+
+
+def _int(raw: str) -> int:
+    try:
+        return int(str(raw).strip())
+    except (TypeError, ValueError):
+        return 0

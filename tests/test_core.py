@@ -1,0 +1,118 @@
+from __future__ import annotations
+
+import asyncio
+
+from app.ai.llm import LLM, ToolCall, _build_calls, _content_to_text, _parse_tool_calls
+from app.ai.memory import MemoryService
+from app.config import Settings
+from app.db import Database
+
+
+def make_cfg(tmp_path) -> Settings:
+    return Settings(
+        api_id=1,
+        api_hash="x",
+        session_string="s",
+        api_key="k",
+        db_path=str(tmp_path / "t.db"),
+        summary_every=3,
+        max_context_messages=10,
+    )
+
+
+class FakeLLM:
+    def __init__(self, payload: str = "") -> None:
+        self.payload = payload
+        self.calls = 0
+
+    async def complete(self, messages, **kwargs):
+        self.calls += 1
+        return self.payload
+
+    async def chat(self, messages, **kwargs):
+        raise AssertionError("not used")
+
+
+def test_database_roundtrip(tmp_path):
+    async def scenario():
+        db = Database(tmp_path / "x.db")
+        await db.open()
+        assert await db.add_message(1, "user", "سلام") > 0
+        assert await db.add_message(1, "assistant", "درود") > 0
+        rows = await db.recent_messages(1, 10)
+        assert [row["text"] for row in rows] == ["سلام", "درود"]
+        assert await db.count_messages(1) == 2
+        assert await db.add_memory("اسم من علی است") is True
+        assert await db.add_memory("اسم من علی است") is False
+        assert await db.search_memories("علی")
+        await db.set_profile_mode(5, "ghost")
+        await db.upsert_profile(5, title="سارا")
+        profile = await db.profile(5)
+        assert profile["mode"] == "ghost" and profile["title"] == "سارا"
+        reminder = await db.add_reminder(1, "تماس", 1)
+        assert [row["id"] for row in await db.due_reminders()] == [reminder]
+        await db.mark_reminder_sent(reminder)
+        assert await db.due_reminders() == []
+        await db.close()
+
+    asyncio.run(scenario())
+
+
+def test_summarize_stores_memory(tmp_path):
+    payload = '{"summary": "درباره کار صحبت شد", "facts": ["برنامه‌نویس است"], "person_facts": []}'
+
+    async def scenario():
+        cfg = make_cfg(tmp_path)
+        db = Database(cfg.db_file)
+        await db.open()
+        for i in range(6):
+            await db.add_message(9, "user", f"پیام {i}")
+        memory = MemoryService(db, FakeLLM(payload), cfg)
+        result = await memory.summarize_now(9, 10)
+        assert result["summary"] == "درباره کار صحبت شد"
+        assert result["facts"] == 1
+        assert await db.memories(None)
+        summary = await db.summary(9)
+        assert summary["summary"] and summary["upto_id"] > 0
+        await db.close()
+
+    asyncio.run(scenario())
+
+
+def test_context_order_and_roles(tmp_path):
+    async def scenario():
+        cfg = make_cfg(tmp_path)
+        db = Database(cfg.db_file)
+        await db.open()
+        await db.add_memory("کاربر در تهران زندگی می‌کند")
+        await db.add_message(3, "user", "سلام")
+        await db.add_message(3, "assistant", "درود")
+        await db.add_message(3, "owner", "خودم نوشتم")
+        memory = MemoryService(db, FakeLLM(), cfg)
+        messages = await memory.context_for(3, kind="dm", prompt_kwargs={})
+        assert messages[0]["role"] == "system"
+        assert "تهران" in messages[0]["content"]
+        assert messages[-1]["role"] == "assistant"
+        assert "خودم نوشتم" in messages[-1]["content"]
+        assert [m["role"] for m in messages[1:]] == ["user", "assistant"]
+        await db.close()
+
+    asyncio.run(scenario())
+
+
+def test_llm_helpers():
+    assert _content_to_text("hi") == "hi"
+    assert _content_to_text([{"type": "text", "text": "a"}, {"type": "image_url"}]) == "a"
+    calls = _parse_tool_calls(
+        [{"id": "1", "function": {"name": "web_search", "arguments": '{"query": "x"}'}}]
+    )
+    assert calls == [ToolCall(id="1", name="web_search", arguments={"query": "x"})]
+    assert _build_calls([{"name": "t", "arguments": "not json"}])[0].arguments == {}
+
+    cfg = Settings(api_key="k", model="auto")
+    llm = LLM(cfg)
+    assert llm._candidates(None) == ["auto"]
+    cfg.fallback_models = ["a/b", "a/b"]
+    llm.set_model("x/y")
+    assert llm._candidates(None) == ["x/y", "a/b"]
+    asyncio.run(llm.close())

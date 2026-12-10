@@ -1,0 +1,16 @@
+name: keepalive
+
+# برای Render / Koyeb رایگان: سرویس را بیدار نگه می‌دارد.
+# در Settings → Secrets یک secret به نام HEALTH_URL بساز:
+#   https://your-app.onrender.com
+on:
+  schedule:
+    - cron: "*/12 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: ping health endpoint
+        run: curl -fsS --max-time 25 --retry 2 "${{ secrets.HEALTH_URL }}/healthz"

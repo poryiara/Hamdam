@@ -1,0 +1,9 @@
+.git
+.env
+.venv
+__pycache__
+data
+*.db
+*.session
+tests
+.pytest_cache

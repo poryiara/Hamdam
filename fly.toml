@@ -1,0 +1,20 @@
+# fly.io — ارزان‌ترین حالت ۲۴/۷: یک machine کوچک + volume برای دیتابیس
+app = "hamdam"
+primary_region = "fra"
+
+[build]
+
+[processes]
+app = "python -m app.main"
+
+[env]
+  DB_PATH = "/app/data/hamdam.db"
+  LOG_LEVEL = "INFO"
+
+[[mounts]]
+  source = "hamdam_data"
+  destination = "/app/data"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

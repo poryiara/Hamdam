@@ -1,0 +1,28 @@
+# render.com — Web Service با Docker.
+# پلن رایگان بعد از ۱۵ دقیقه بی‌کاری می‌خوابد؛ برای بیدار ماندن
+# .github/workflows/keepalive.yml را با HEALTH_URL تنظیم کن.
+services:
+  - type: web
+    name: hamdam
+    runtime: docker
+    plan: free
+    region: frankfurt
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: API_ID
+        sync: false
+      - key: API_HASH
+        sync: false
+      - key: SESSION_STRING
+        sync: false
+      - key: API_KEY
+        sync: false
+      - key: MODEL
+        value: auto
+      - key: DM_MODE
+        value: suggest
+      - key: DB_PATH
+        value: /app/data/hamdam.db
+      - key: TIMEZONE
+        value: Asia/Tehran

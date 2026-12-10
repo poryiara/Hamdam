@@ -1,0 +1,143 @@
+"""Entry point: `python -m app.main`."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import signal
+import sys
+
+from . import health
+from .ai.llm import LLM
+from .ai.memory import MemoryService
+from .config import ROOT, Settings
+from .db import Database
+from .telegram.client import Hamdam
+
+log = logging.getLogger("hamdam")
+
+
+def setup_logging(level: str) -> None:
+    logging.basicConfig(
+        level=getattr(logging, level.upper(), logging.INFO),
+        format="%(asctime)s %(levelname)-7s %(name)s | %(message)s",
+        datefmt="%H:%M:%S",
+        stream=sys.stdout,
+    )
+    logging.getLogger("telethon").setLevel(logging.WARNING)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+
+async def _health_ticker(app: Hamdam) -> None:
+    while True:
+        try:
+            health.update(
+                status="running",
+                answered=app.STATS.get("answered", 0),
+                model=app.llm._resolved or app.llm.model,  # noqa: SLF001 - display only
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        await asyncio.sleep(30)
+
+
+async def run() -> int:
+    cfg = Settings.load()
+    setup_logging(cfg.log_level)
+
+    problems = cfg.validate()
+    if problems:
+        log.error("configuration is incomplete:")
+        for problem in problems:
+            log.error("  - %s", problem)
+        log.error("copy .env.example to .env and fill it in, then run again")
+        return 2
+
+    db = Database(cfg.db_file)
+    await db.open()
+
+    stored_model = await db.get_setting("model")
+    if stored_model:
+        cfg.model = stored_model
+    for attr in ("voice_replies", "search", "stream_replies"):
+        stored = await db.get_setting(attr)
+        if stored:
+            setattr(cfg, attr, stored == "1")
+    stored_mode = await db.get_setting("dm_mode")
+    if stored_mode:
+        cfg.dm_mode = stored_mode
+
+    llm = LLM(cfg)
+    memory = MemoryService(db, llm, cfg)
+    app = Hamdam(cfg, db, llm, memory)
+
+    port = cfg.health_port
+    host = "0.0.0.0" if os.getenv("PORT") else "127.0.0.1"
+    server = health.start(port, host)
+    health.update(status="connecting")
+
+    try:
+        await asyncio.wait_for(app.start(), timeout=90)
+    except Exception as exc:  # noqa: BLE001
+        log.error("could not start: %s", exc)
+        await db.close()
+        await llm.close()
+        if server:
+            server.shutdown()
+        return 1
+
+    try:
+        model = await asyncio.wait_for(llm.resolve_model(), timeout=30)
+        health.update(status="running", model=model)
+        log.info("model: %s", model)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("model resolution failed (%s); set MODEL in .env", exc)
+
+    app._background.append(asyncio.create_task(_health_ticker(app)))
+
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+        except (NotImplementedError, RuntimeError):
+            pass
+
+    log.info("hamdam is live — %s", ROOT)
+    run_task = asyncio.create_task(app.run())
+    stop_task = asyncio.create_task(stop_event.wait())
+    try:
+        done, _ = await asyncio.wait({run_task, stop_task}, return_when=asyncio.FIRST_COMPLETED)
+        if stop_task in done and not run_task.done():
+            log.info("shutdown requested")
+            health.update(status="stopping")
+            await app.shutdown()
+            try:
+                await asyncio.wait_for(app.client.disconnect(), timeout=15)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                await asyncio.wait_for(run_task, timeout=15)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                run_task.cancel()
+    finally:
+        stop_task.cancel()
+        await app.stop()
+        await llm.close()
+        await db.close()
+        if server:
+            server.shutdown()
+        log.info("bye")
+    return 0
+
+
+def main() -> None:
+    try:
+        raise SystemExit(asyncio.run(run()))
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
