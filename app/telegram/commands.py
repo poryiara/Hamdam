@@ -145,7 +145,10 @@ def _countdown_seconds(raw: str) -> int:
 
 
 async def cmd_countdown(app: Any, event: Any, args: str) -> None:
-    head, _, label = (args or "").strip().partition(" ")
+    args = (args or "").strip()
+    if args.startswith("معکوس"):
+        args = args[len("معکوس"):].strip()
+    head, _, label = args.partition(" ")
     seconds = _countdown_seconds(head)
     if not seconds:
         await app.reply(event, "مثال: `/countdown 30s چای` یا `/countdown 2m`")

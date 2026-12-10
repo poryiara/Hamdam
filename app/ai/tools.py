@@ -38,7 +38,9 @@ class Toolbox:
             _fn("current_time", "زمان و تاریخ دقیق فعلی را برمی‌گرداند.", {}),
             _fn(
                 "set_reminder",
-                "برای کاربر یادآور می‌سازد. when می‌تواند 'in 20m'، 'ساعت 18:30'، 'tomorrow 9:00' یا ISO باشد.",
+                "یادآور برای اطلاع‌دادن در آینده می‌سازد (مثل 'in 20m' یا 'ساعت 18:30'). "
+                "برای شمارش معکوس زنده استفاده نکن؛ شمارش معکوس دستور /countdown است و "
+                "این ابزار پیام آینده می‌فرستد، نه شمارش ثانیه‌به‌ثانیه.",
                 {
                     "text": {"type": "string", "description": "متن یادآور"},
                     "when": {"type": "string", "description": "زمان یادآوری"},
@@ -122,6 +124,11 @@ class Toolbox:
     async def _set_reminder(self, args: dict[str, Any]) -> str:
         text = str(args.get("text") or "").strip()
         when = str(args.get("when") or "").strip()
+        if "شمارش معکوس" in text or "countdown" in text.lower():
+            return (
+                "این شمارش معکوس است، نه یادآور. برای شمارش زنده از دستور "
+                "`/countdown 30s` استفاده کن؛ یادآور فقط پیام آینده می‌فرستد."
+            )
         due = parse_when(when, tz_name=self.ctx.cfg.timezone)
         if not text:
             return "متن یادآور خالی است."

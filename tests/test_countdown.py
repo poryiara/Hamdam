@@ -43,3 +43,29 @@ def test_countdown_edits_until_zero(monkeypatch):
     assert app.edits[-1].startswith("⏰ تمام شد")
     assert "چای" in app.edits[-1]
     assert len(app.edits) == 6  # 5..0
+
+
+def test_countdown_accepts_the_persian_phrase(monkeypatch):
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(commands.asyncio, "sleep", no_sleep)
+    app = FakeApp()
+    asyncio.run(commands.cmd_countdown(app, object(), "معکوس 5s تست"))
+    assert app.replies[0].startswith("⏳ 5")
+    assert app.edits[-1].startswith("⏰")
+
+
+def test_reminder_tool_refuses_countdowns():
+    from app.ai.tools import Toolbox, ToolContext
+    from types import SimpleNamespace
+
+    ctx = ToolContext(
+        db=object(),
+        cfg=SimpleNamespace(timezone="Asia/Tehran"),
+        chat_id=1,
+    )
+    out = asyncio.run(
+        Toolbox(ctx).execute("set_reminder", {"text": "شمارش معکوس 30 ثانیه", "when": "in 1m"})
+    )
+    assert "countdown" in out
