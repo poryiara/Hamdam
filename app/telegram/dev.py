@@ -18,6 +18,7 @@ from ..ai.github import GitHubError, github_from_settings
 from ..ai.triage import (
     Triage,
     classify,
+    is_question,
     looks_like_change_request,
     wants_cancel,
     wants_relay,
@@ -245,12 +246,16 @@ async def triage_saved(app: Any, event: Any, text: str) -> bool:
         if wants_cancel(text):
             await app.reply(event, "باشه، رهاش کردم.")
             return True
+        if is_question(text) and not wants_relay(text):
+            # he is asking something, not answering the clarification
+            await app.reply(event, "باشه، آن درخواست را رها کردم. سوالت را جواب می‌دهم.")
+            return False
         base = str(data.get("instruction") or "")
         if wants_relay(text):
             await _decide(app, event, f"{base}\n{text}")
             return True
         asked = int(data.get("asked") or 0)
-        if asked >= 1:
+        if asked >= 1 and not is_question(text):
             # one clarification was enough; ship it to the senior coder
             await _decide(app, event, f"{base}\nتوضیح پوریا: {text}", force="relay")
             return True

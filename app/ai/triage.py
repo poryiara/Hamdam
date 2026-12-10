@@ -36,6 +36,10 @@ RELAY_HINTS = (
 
 CANCEL_HINTS = ("ولش کن", "بیخیال", "بی‌خیال", "لغو کن", "نمیخوام", "نمی‌خواهم")
 
+# Verbs that turn "mentioning the coder" into an actual hand-off.
+RELAY_ACTIONS = ("بفرست", "بسپار", "بده", "انجام بده", "پیاده کن", "بنویس", "بساز")
+
+
 # Words that strongly suggest "change the product", not "chat with me".
 _CHANGE_WORDS = (
     "اضافه کن",
@@ -123,9 +127,22 @@ class Triage:
         return self.action in ACTIONS
 
 
+def is_question(text: str) -> bool:
+    low = (text or "").strip().lower()
+    if not low:
+        return False
+    if "؟" in low or "?" in low:
+        return True
+    return low.startswith(
+        ("آیا", "مگه", "مگر", "چرا", "چطور", "چگونه", "کجا", "چند", "الان ", "تو ")
+    )
+
+
 def wants_relay(text: str) -> bool:
     low = (text or "").lower()
-    return any(hint in low for hint in RELAY_HINTS)
+    mention = any(hint in low for hint in RELAY_HINTS)
+    action = any(verb in low for verb in RELAY_ACTIONS)
+    return mention and action
 
 
 def wants_cancel(text: str) -> bool:
@@ -140,10 +157,11 @@ def looks_like_change_request(text: str) -> bool:
         return False
     if low.startswith("/"):
         return False
-    if any(h in low for h in ("اوپن کد", "اوپنکد", "اپن کد", "open code", "opencode")):
+    if wants_relay(low):
         return True
-    if "برنامه" in low and ("نویس" in low or "بسپار" in low):
-        return True
+    if is_question(low) and not any(w in low for w in _CHANGE_WORDS):
+        # «شمارش معکوس لایو داری؟» is chat, not a work order
+        return False
     change = any(w in low for w in _CHANGE_WORDS)
     code = any(w in low for w in _CODE_WORDS)
     if change and (code or len(low) < 90):

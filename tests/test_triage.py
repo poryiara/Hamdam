@@ -186,6 +186,16 @@ def test_relay_hints_are_explicit():
     assert wants_cancel("ولش کن")
 
 
+def test_questions_about_the_bot_are_not_work_orders():
+    assert not wants_relay("الان واقعا فرستادی پیام رو برای اوپن کد؟")
+    assert not looks_like_change_request("خب الان شماره معکوس لایو داری؟")
+    assert not looks_like_change_request("تو می‌تونی کار پس‌زمینه انجام بدهی؟")
+
+
+def test_request_written_as_question_still_counts():
+    assert looks_like_change_request("می‌تونی یه دکمه سکوت اضافه کنی؟")
+
+
 def test_relay_hint_skips_the_classifier(monkeypatch):
     called: list[str] = []
 
@@ -236,3 +246,17 @@ def test_cancel_word_drops_pending(monkeypatch):
     asyncio.run(dev.triage_saved(app, FakeEvent(), "ولش کن"))
     assert app.db.values["pending_change"] == ""
     assert "رهاش" in app.replies[-1]
+
+
+def test_question_answer_drops_pending_and_lets_chat_run(monkeypatch):
+    async def fake_decide(app, event, instruction, force=None):  # pragma: no cover
+        raise AssertionError("must not run")
+
+    monkeypatch.setattr(dev, "_decide", fake_decide)
+    app = FakeApp()
+    app.db.values["pending_change"] = json.dumps(
+        {"instruction": "x", "ts": time.time(), "asked": 1}
+    )
+    consumed = asyncio.run(dev.triage_saved(app, FakeEvent(), "الان چی؟"))
+    assert consumed is False
+    assert app.db.values["pending_change"] == ""

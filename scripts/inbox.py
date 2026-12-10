@@ -90,10 +90,12 @@ def listing() -> list[str]:
 
 
 def download(name: str) -> bytes:
+    """GitHub wraps the file in base64; the file itself is base64 of the cipher."""
     code, data = api("GET", f"/repos/{REPO}/contents/inbox/{name}?ref={BRANCH}")
     if code >= 400:
         raise SystemExit(f"GitHub {code}: {data}")
-    return base64.b64decode(data.get("content") or "")
+    encoded = base64.b64decode(data.get("content") or "")
+    return base64.b64decode(encoded)
 
 
 def decrypt(blob: bytes) -> dict:

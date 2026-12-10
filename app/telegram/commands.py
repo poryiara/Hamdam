@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import re
 import time
 from datetime import datetime
 from pathlib import Path
@@ -48,6 +49,8 @@ ALIASES = {
     "لاگ": "logs",
     "ریستارت": "restart",
     "بازگشت": "rollback",
+    "شمارش": "countdown",
+    "تایمر": "countdown",
 }
 
 HELP = """**راهنمای همدم**
@@ -73,6 +76,7 @@ HELP = """**راهنمای همدم**
 
 **ابزارها**
 `/remind 30m متن` یادآور — `/reminders` فهرست
+`/countdown 30s متن` شمارش معکوس زنده
 `/model [نام]` تعویض مدل — `/model list` مدل‌های رایگان
 `/brain` وضعیت دو مدل و مسیریابی — `/best on|off` مسیریابی هوشمند
 `/search on|off` — `/voice on|off`
@@ -126,6 +130,42 @@ async def cmd_id(app: Any, event: Any, args: str) -> None:
         f"chat_id: `{int(event.chat_id)}`\nuser_id: `{int(event.sender_id or 0)}`\n"
         f"msg_id: `{int(event.message.id)}`",
     )
+
+
+def _countdown_seconds(raw: str) -> int:
+    """`30`, `30s`, `2m`, `45 ثانیه` -> seconds, clamped to 5..180."""
+    match = re.fullmatch(r"(\d{1,3})\s*(s|sec|secs|second|seconds|ثانیه|m|min|دقیقه)?", raw.strip().lower())
+    if not match:
+        return 0
+    value = int(match.group(1))
+    unit = match.group(2) or ""
+    if unit in {"m", "min", "دقیقه"}:
+        value *= 60
+    return max(5, min(180, value))
+
+
+async def cmd_countdown(app: Any, event: Any, args: str) -> None:
+    head, _, label = (args or "").strip().partition(" ")
+    seconds = _countdown_seconds(head)
+    if not seconds:
+        await app.reply(event, "مثال: `/countdown 30s چای` یا `/countdown 2m`")
+        return
+    label = label.strip()[:200]
+    body = f"⏳ {seconds} ثانیه" + (f"\n{label}" if label else "")
+    sent = await app.reply(event, body, parse_mode=None)
+    message = sent[0] if sent else None
+    for left in range(seconds - 1, -1, -1):
+        await asyncio.sleep(1)
+        if message is None:
+            break
+        text = f"⏳ {left} ثانیه" + (f"\n{label}" if label else "")
+        await app.edit(message, text, parse_mode=None)
+    if message is not None:
+        await app.edit(
+            message,
+            "⏰ تمام شد" + (f"\n{label}" if label else ""),
+            parse_mode=None,
+        )
 
 
 async def cmd_model(app: Any, event: Any, args: str) -> None:
@@ -514,6 +554,7 @@ HANDLERS = {
     "brain": cmd_brain,
     "voice": cmd_voice,
     "search": cmd_search,
+    "countdown": cmd_countdown,
     "dev": dev.cmd_dev,
     "logs": dev.cmd_logs,
     "restart": dev.cmd_restart,
