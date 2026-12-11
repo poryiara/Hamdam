@@ -100,6 +100,10 @@ class LLM:
         self.last_limits: dict[str, Any] = {}
         self.last_model: str = ""
         self.last_error: str = ""
+        # quota health, so /brain can show real pressure instead of a guess
+        self.rate_limits: dict[str, int] = {}
+        self.exhausted: dict[str, float] = {}
+        self.last_429: float = 0.0
         self._resolved: str = "" if cfg.model == "auto" else cfg.model
         self._vision_resolved: str = cfg.vision_model
 
@@ -117,6 +121,31 @@ class LLM:
                 tried.add(index)
                 return True
         return False
+
+    def note_rate_limit(self, model: str) -> None:
+        """Count one real 429 response for this model."""
+        model = model or self.model or "?"
+        self.rate_limits[model] = self.rate_limits.get(model, 0) + 1
+        self.last_429 = time.time()
+
+    def note_exhausted(self, model: str) -> None:
+        """This model's daily quota is gone; remember when it happened."""
+        model = model or self.model or "?"
+        self.exhausted[model] = time.time()
+
+    def quota_health(self, window: float = 3600.0) -> dict[str, Any]:
+        """Counters for /brain. Only what actually happened, nothing invented."""
+        now = time.time()
+        recent = {
+            name: when
+            for name, when in self.exhausted.items()
+            if now - when < window
+        }
+        return {
+            "rate_limits": dict(self.rate_limits),
+            "exhausted": recent,
+            "last_429": self.last_429,
+        }
 
     @property
     def is_openrouter(self) -> bool:
@@ -358,6 +387,7 @@ class LLM:
                 except _Retryable as exc:
                     last_error = str(exc)
                     if "HTTP 429" in str(exc):
+                        self.note_rate_limit(resolved)
                         if self._next_key(tried_keys):
                             log.warning(
                                 "rate limited on %s; switching to api key %s",
@@ -366,6 +396,7 @@ class LLM:
                             continue
                         if len(candidates) > 1:
                             # quotas are per model, so another model may still work
+                            self.note_exhausted(resolved)
                             log.warning("quota gone on %s; trying next model", resolved)
                             break
                         log.warning("rate limited on %s; failing over", resolved)

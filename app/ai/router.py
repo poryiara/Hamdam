@@ -97,6 +97,7 @@ class RouterLLM:
         self._last_model: str = ""
         self.last_failover: dict[str, Any] = {}
         self._failover_notified: float = 0.0
+        self.failovers: int = 0
 
     # ------------------------------------------------------------- delegation
     @property
@@ -154,6 +155,36 @@ class RouterLLM:
             if left:
                 lines.append(f"  - الان حدود {left} ثانیه در محدودیت است.")
         return "\n".join(lines) or "سهمیه‌ای برای گزارش پیدا نکردم."
+
+    def health_report(self) -> str:
+        """Quota health from real counters: 429s, dead models, live cooldowns."""
+        lines: list[str] = []
+        for label, provider, which in (
+            ("گراک", self.primary, "primary"),
+            ("جمینای", self.secondary, "second"),
+        ):
+            if provider is None:
+                continue
+            health = getattr(provider, "quota_health", None)
+            data = health() if callable(health) else {}
+            counts = data.get("rate_limits") or {}
+            total = sum(int(n) for n in counts.values())
+            if total:
+                lines.append(f"- **{label}**: {total} بار ۴۲۹ از زمان روشن شدن.")
+            else:
+                lines.append(f"- **{label}**: هنوز ۴۲۹ نداشته.")
+            for model, count in sorted(counts.items(), key=lambda row: -row[1]):
+                if count:
+                    lines.append(f"  - `{model}`: {count} بار")
+            for model, when in (data.get("exhausted") or {}).items():
+                minutes = max(0, int((time.time() - float(when)) / 60))
+                lines.append(f"  - سقف تمام‌شده: `{model}` ({minutes} دقیقه پیش)")
+            left = self.cooldown_left(which)
+            if left:
+                lines.append(f"  - الان {left} ثانیه در محدودیت است.")
+        if self.failovers:
+            lines.append(f"- **جابه‌جایی خودکار:** {self.failovers} بار")
+        return "\n".join(lines) or "شمارنده‌ای برای گزارش نیست."
 
     def pop_failover_notice(self) -> str:
         """One message per failover, so a quota problem is never silent."""
@@ -323,6 +354,7 @@ class RouterLLM:
                     "at": time.time(),
                 }
                 log.warning("forced provider failed (%s); using backup", exc)
+                self.failovers += 1
                 try:
                     return await self._ask(
                         backup, flatten_tool_history(messages), on_token=on_token, **options
@@ -371,6 +403,7 @@ class RouterLLM:
             if backup is None or (on_token is not None and self._cooling(backup)):
                 raise
             log.warning("route %s failed (%s); retrying with backup", label, exc)
+            self.failovers += 1
             try:
                 return await self._ask(
                     backup, flatten_tool_history(messages), on_token=on_token, **options

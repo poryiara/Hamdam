@@ -720,6 +720,11 @@ async def cmd_brain(app: Any, event: Any, args: str) -> None:
     if route:
         label = "مدل دقیق" if route == "deep" else "مدل سریع"
         lines.append(f"آخرین پیام: {label} ({reason})")
+    health = getattr(app.llm, "health_report", None)
+    if callable(health):
+        report = health()
+        if report:
+            lines.append("\n**سلامت سهمیه:**\n" + report)
     await app.reply(event, "\n".join(lines))
 
 

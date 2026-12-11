@@ -267,3 +267,67 @@ def test_lifecycle_notice_is_not_spammed_on_restart_loops():
     asyncio.run(run_twice())
     assert len(sent) == 1
     assert "تهران" in sent[0]
+
+
+def test_llm_counts_real_429s_and_exhausted_models():
+    from app.ai.llm import LLM
+    from app.config import Settings
+
+    llm = LLM(Settings(model="qwen/qwen3.8-27b", api_key="k1", api_key_2="k2"))
+    llm.note_rate_limit("qwen/qwen3.8-27b")
+    llm.note_rate_limit("qwen/qwen3.8-27b")
+    llm.note_exhausted("qwen/qwen3.8-27b")
+    health = llm.quota_health()
+    asyncio.run(llm.close())
+    assert health["rate_limits"]["qwen/qwen3.8-27b"] == 2
+    assert "qwen/qwen3.8-27b" in health["exhausted"]
+    assert health["last_429"] > 0
+
+
+def test_health_report_shows_counts_cooldown_and_exhaustion():
+    import time as _time
+
+    primary = SimpleNamespace(
+        model="qwen/qwen3.8-27b",
+        quota_health=lambda: {
+            "rate_limits": {"qwen/qwen3.8-27b": 3},
+            "exhausted": {"qwen/qwen3.8-27b": _time.time()},
+            "last_429": _time.time(),
+        },
+    )
+    secondary = SimpleNamespace(
+        model="gemini-3.5-flash",
+        quota_health=lambda: {"rate_limits": {}, "exhausted": {}, "last_429": 0.0},
+    )
+    router = RouterLLM(SimpleNamespace(), primary, secondary)
+    router._cool(primary, 60)  # noqa: SLF001 - simulating a live cooldown
+    report = router.health_report()
+    assert "3 بار ۴۲۹" in report
+    assert "سقف تمام‌شده" in report
+    assert "در محدودیت است" in report
+    assert "هنوز ۴۲۹ نداشته" in report
+
+
+def test_brain_command_includes_quota_health():
+    async def resolve_model() -> str:
+        return "qwen/qwen3.8-27b"
+
+    class BrainApp(FakeApp):
+        def __init__(self) -> None:
+            super().__init__()
+            self.cfg = SimpleNamespace(base_url="https://api.groq.com/openai/v1", smart_route=True)
+            self.llm = SimpleNamespace(
+                secondary=None,
+                forced_label="",
+                last_route=("fast", "گفتگوی روزمره"),
+                resolve_model=resolve_model,
+                health_report=lambda: "- **گراک**: 4 بار ۴۲۹ از زمان روشن شدن.",
+            )
+
+        async def reply(self, event, text: str, **kwargs) -> None:
+            self.sent.append(text)
+
+    app = BrainApp()
+    asyncio.run(commands.cmd_brain(app, object(), ""))
+    assert "سلامت سهمیه" in app.sent[-1]
+    assert "4 بار ۴۲۹" in app.sent[-1]
