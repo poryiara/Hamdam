@@ -195,6 +195,7 @@ async def handle_dm(app: Any, event: Any) -> None:
     await app.db.add_message(chat_id, "user", full_text, int(message.id))
 
     if mode == "off":
+        log.info("muted contact %s (%s); stored only", chat_id, title)
         if is_new:
             await app.send_owner(
                 f"👤 **پیام جدید از {title}** (@{username or '—'})\n\n{full_text[:600]}\n\n"
@@ -302,6 +303,7 @@ async def _owner_busy(app: Any, chat_id: int, since: float = 0.0) -> bool:
     OWNER_ACTIVE_PAUSE seconds (or after `since`), the bot stays silent.
     """
     if (await app.db.get_setting(f"no_pause:{chat_id}") or "") == "1":
+        log.info("pause override active for %s", chat_id)
         return False
     pause = float(getattr(app.cfg, "owner_active_pause", 0) or 0)
     if pause <= 0:
