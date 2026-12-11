@@ -89,12 +89,18 @@ def test_context_order_and_roles(tmp_path):
         await db.add_message(3, "assistant", "درود")
         await db.add_message(3, "owner", "خودم نوشتم")
         memory = MemoryService(db, FakeLLM(), cfg)
-        messages = await memory.context_for(3, kind="dm", prompt_kwargs={})
-        assert messages[0]["role"] == "system"
-        assert "تهران" in messages[0]["content"]
-        assert messages[-1]["role"] == "assistant"
-        assert "خودم نوشتم" in messages[-1]["content"]
-        assert [m["role"] for m in messages[1:]] == ["user", "assistant"]
+
+        # a stranger in a DM must not see the owner's private facts
+        dm = await memory.context_for(3, kind="dm", prompt_kwargs={})
+        assert dm[0]["role"] == "system"
+        assert "تهران" not in dm[0]["content"]
+        assert dm[-1]["role"] == "assistant"
+        assert "خودم نوشتم" in dm[-1]["content"]
+        assert [m["role"] for m in dm[1:]] == ["user", "assistant"]
+
+        # the owner's own chat keeps the full picture
+        saved = await memory.context_for(1, kind="saved", prompt_kwargs={})
+        assert "تهران" in saved[0]["content"]
         await db.close()
 
     asyncio.run(scenario())
@@ -116,3 +122,23 @@ def test_llm_helpers():
     llm.set_model("x/y")
     assert llm._candidates(None) == ["x/y", "a/b"]
     asyncio.run(llm.close())
+
+
+def test_dm_history_drops_the_old_referral_phrasing(tmp_path):
+    async def scenario():
+        cfg = make_cfg(tmp_path)
+        db = Database(cfg.db_file)
+        await db.open()
+        await db.add_message(
+            7, "assistant",
+            "پیامت رو دیدم؛ تکالیف رو بهش گفتم، خودش برات جواب می‌ده.",
+        )
+        await db.add_message(7, "user", "سلام")
+        memory = MemoryService(db, FakeLLM(), cfg)
+        messages = await memory.context_for(7, kind="dm", prompt_kwargs={})
+        joined = " ".join(str(m["content"]) for m in messages[1:])
+        assert "خودش" not in joined
+        assert "بهش گفتم" not in joined
+        await db.close()
+
+    asyncio.run(scenario())

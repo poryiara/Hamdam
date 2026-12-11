@@ -27,6 +27,12 @@ class FakeDB:
     def __init__(self) -> None:
         self.saved: list[tuple] = []
 
+    async def get_setting(self, key, default=""):
+        return default
+
+    async def set_setting(self, key, value):
+        return None
+
     async def add_message(self, *args) -> None:
         self.saved.append(args)
 

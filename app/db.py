@@ -199,7 +199,16 @@ class Database:
         await self.db.commit()
         return bool(cur.rowcount)
 
-    async def memories(self, chat_id: int | None, limit: int = 60) -> list[dict[str, Any]]:
+    async def memories(
+        self, chat_id: int | None, limit: int = 60, local_only: bool = False
+    ) -> list[dict[str, Any]]:
+        if chat_id is not None and local_only:
+            cur = await self.db.execute(
+                "SELECT id, chat_id, text, tags, weight, created_at FROM memories "
+                "WHERE chat_id=? ORDER BY weight DESC, id DESC LIMIT ?",
+                (chat_id, limit),
+            )
+            return [dict(r) for r in await cur.fetchall()]
         if chat_id is None:
             cur = await self.db.execute(
                 "SELECT id, chat_id, text, tags, weight, created_at FROM memories "

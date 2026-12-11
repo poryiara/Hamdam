@@ -132,7 +132,7 @@ class Toolbox:
                     {},
                 )
             )
-        if self.ctx.cfg.allow_memory_tools:
+        if self.ctx.cfg.allow_memory_tools and self.ctx.kind == "saved":
             tools.append(
                 _fn(
                     "remember",

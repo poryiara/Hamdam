@@ -23,6 +23,35 @@ def now_str(tz_name: str = "Asia/Tehran") -> str:
     return datetime.now(tzinfo(tz_name)).strftime("%Y-%m-%d %H:%M (%A)")
 
 
+BAD_REFERRAL = (
+    "خودش جواب",
+    "بهش می‌گم",
+    "بهش گفتم",
+    "بگو بهش",
+    "بهش بگو",
+    "به او می‌گم",
+    "به ایشون می‌گم",
+    "تکالیف رو بهش",
+)
+
+
+def scrub_referral(text: str) -> str:
+    """Drop the sentences that promise the owner will answer instead.
+
+    The model copies these from old history even though the prompt forbids
+    them, so both new replies and stored history are cleaned.
+    """
+    import re
+
+    parts = re.split(r"(?<=[.!?؟\n])\s*", text or "")
+    kept = [
+        part
+        for part in parts
+        if part.strip() and not any(bad in part for bad in BAD_REFERRAL)
+    ]
+    return " ".join(kept).strip()
+
+
 def fmt_duration(seconds: float) -> str:
     seconds = max(0, int(seconds))
     if seconds < 60:

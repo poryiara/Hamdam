@@ -43,10 +43,64 @@ RECAP_LAST = re.compile(
     r"(?:آخرین|آخر)\s+پیام(?:‌های)?\s+(?P<name>.+?)"
     r"(?:\s+(?:چی|چیا|چیه|چی بود|چی هست))?\s*[؟?]?\s*$"
 )
+RESUME_WORDS = ("پاز", "pause")
+RESUME_ACTIONS = (
+    "در بیار",
+    "درش بیار",
+    "بیارش",
+    "بردار",
+    "خاموش",
+    "خارج",
+    "نکن",
+    "بردارش",
+)
+ANSWER_WITH = re.compile(
+    r"(?:^|\s)با\s+(?P<name>.+?)\s+(?:صحبت|حرف)\s*(?:کن|بزن)"
+)
+ANSWER_REPLY = re.compile(
+    r"(?:^|\s)(?:جواب|پاسخ)\s+(?P<name>.+?)\s+(?:رو|را)\s+(?:بده|بفرست)"
+)
+ANSWER_BARE = re.compile(
+    r"^(?:خب\s+)?(?:جواب|پاسخ)(?:ش)?\s+(?:رو|را)\s+(?:بده|بفرست)"
+)
 RECAP_BARE = re.compile(
     r"^(?:خب\s+|پس\s+)?(?:چی|چیا)\s+(?:گفتی|گفت|جواب دادی|نوشتی)\s*[؟?]?$"
 )
 MODEL_WORDS = ("گراک", "گروک", "قروک", "جمینای", "جمنای", "جیمینای", "gemini", "groq", "مدل", "qwen", "کوئن")
+
+# Anything that belongs to the owner alone never gets discussed outside Saved Messages.
+PRIVATE_RE = re.compile(
+    r"(\u06a9\u06cc\s*(?:\u062d\u0631\u0641|\u0635\u062d\u0628\u062a)|"          # کی حرف / کی صحبت
+    r"\u0686\u06cc\s*(?:\u06af\u0641\u062a\u06cc|\u06af\u0641\u062a)|"             # چی گفتی
+    r"\u0622\u062e\u0631\u06cc\u0646\s*(?:\u0628\u0627\u0631|\u067e\u06cc\u0627\u0645)|"
+    r"\u0645\u062e\u0627\u0637\u0628|"                                                   # مخاطب
+    r"\u0686\u062a\s*(?:\u0647\u0627|\u0647\u0627\u0645|\u0647\u0627\u06cc\u062a|\u0647\u0627\u062a)|"
+    r"\u0633\u0648\u0631\u0633|\u067e\u0631\u0627\u0645\u067e\u062a|\u062a\u0648\u06a9\u0646|"
+    r"\u062f\u06cc\u062a\u0627\u0628\u06cc\u0633|\u062f\u06cc\u062a\u0627\s*\u0628\u06cc\u0633|"
+    r"\u0631\u06cc\s*\u0627\u0633\u062a\u0627\u0631\u062a|\u0631\u06cc\u0633\u062a\u0627\u0631\u062a|\u0644\u0627\u06af|"
+    r"\u062c\u0645\u06cc\u0646\u0627\u06cc|\u062c\u0645\u0646\u0627\u06cc|\u062c\u06cc\u0645\u06cc\u0646\u0627\u06cc|"
+    r"gemini|groq|qwen|\u06af\u0631\u0627\u06a9|\u06af\u0631\u0648\u06a9|\u06a9\u0648\u0626\u0646|"
+    r"\u06af\u06cc\u062a\s*\u0647\u0627\u0628|github|"
+    r"\u062a\u0646\u0638\u06cc\u0645\u0627\u062a(?:\u062a|\u0634|\u0631\u0628\u0627\u062a)?|"
+    r"\u06a9\u062f(?:\u0634|\u062a|\u0645)?\s*(?:\u0631\u0648|\u0631\u0627)\s*"
+    r"(?:\u062a\u063a\u06cc\u06cc\u0631|\u0639\u0648\u0636|\u0628\u0641\u0631\u0633\u062a|\u0628\u0646\u0648\u06cc\u0633|\u062f\u0631\u0633\u062a)|"
+    r"(?:\u06a9\u062f|\u0631\u0628\u0627\u062a|\u0628\u0631\u0646\u0627\u0645\u0647)\s*(?:\u0631\u0648|\u0631\u0627)\s*"
+    r"(?:\u062a\u063a\u06cc\u06cc\u0631|\u0639\u0648\u0636|\u062f\u0631\u0633\u062a)|"
+    r"\u0645\u062f\u0644(?:\u0634|\u062a|\u0631\u0628\u0627\u062a)?\s*(?:\u0631\u0648|\u0631\u0627)?\s*"
+    r"(?:\u0639\u0648\u0636|\u062a\u063a\u06cc\u06cc\u0631|\u06a9\u0646)|"
+    r"\u062a\u063a\u06cc\u06cc\u0631\s*(?:\u0628\u062f\u0647|\u0628\u062f\u06cc|\u06a9\u0646|\u0628\u062f\u0647\u06cc))"
+)
+
+PRIVATE_REFUSAL = (
+    "این موضوع خصوصی صاحب حسابه و اجازه ندارم درباره‌اش حرف بزنم. "
+    "اگر پیامی برای پوریا داری، بفرست تا جوابش را برات بیاورم."
+)
+
+
+def is_private_question(text: str) -> bool:
+    """True for owner-only topics that must never be discussed in a DM or group."""
+    low = (text or "").lower().replace("\u200c", "")
+    return bool(PRIVATE_RE.search(low))
 
 
 @dataclass(slots=True)
@@ -61,6 +115,15 @@ def parse_control(raw: str) -> Control | None:
     if not text or text.startswith("/"):
         return None
     low = text.lower()
+    if any(word in low for word in RESUME_WORDS) and any(
+        word in low for word in RESUME_ACTIONS
+    ):
+        return Control("resume")
+    match = ANSWER_WITH.search(text) or ANSWER_REPLY.search(text)
+    if match:
+        return Control("answer", match.group("name").strip())
+    if ANSWER_BARE.match(text):
+        return Control("answer")
     if any(phrase in low for phrase in PRESENCE):
         return Control("presence")
     match = RECAP_WITH.search(text) or RECAP_LAST.search(text)
@@ -118,6 +181,10 @@ async def apply_control(app: Any, event: Any, raw: str) -> bool:
 
     if control.action == "recap":
         return await _recap(app, event, control.name)
+    if control.action == "answer":
+        return await answer_contact(app, event, control.name)
+    if control.action == "resume":
+        return await resume_contact(app, event)
 
     rows = await _resolve(app, control.name)
     if not rows and any(word in control.name.lower() for word in MODEL_WORDS):
@@ -224,6 +291,98 @@ async def _recap(app: Any, event: Any, name: str) -> bool:
         f"آخرین پیام‌ها با **{title}**:\n" + "\n".join(lines),
     )
     await app.db.set_setting("focus_chat", str(chat_id))
+    return True
+
+
+async def _pick_contact(app: Any, name: str) -> tuple[dict[str, Any] | None, str]:
+    """Return (profile, error). Without a name, use the chat in focus."""
+    if name:
+        rows = await _resolve(app, name)
+        if len(rows) == 1:
+            return rows[0], ""
+        if len(rows) > 1:
+            return None, f"چند نفر با این نام جور شدند: {_who(rows)}. کدام را می‌گویی؟"
+        return None, f"کسی با نام «{name}» پیدا نکردم."
+    focus = (await app.db.get_setting("focus_chat") or "").strip()
+    if focus.isdigit():
+        profile = await app.db.profile(int(focus))
+        if profile:
+            return profile, ""
+    recent = await app.db.recent_profiles(1)
+    if recent:
+        return recent[0], ""
+    return None, "هنوز مخاطبی ثبت نشده."
+
+
+async def resume_contact(app: Any, event: Any) -> bool:
+    """«از پاز درش بیار»: undo the owner-active pause for one contact."""
+    profile, error = await _pick_contact(app, "")
+    if profile is None:
+        await app.reply(event, error)
+        return True
+    chat_id = int(profile["chat_id"])
+    title = str(profile.get("title") or profile.get("username") or chat_id)
+    await app.db.set_setting(f"no_pause:{chat_id}", "1")
+    await app.db.set_profile_mode(chat_id, "auto")
+    await app.db.set_setting("focus_chat", str(chat_id))
+    await app.reply(
+        event,
+        f"باشه، پاز **{title}** برداشته شد. تا وقتی خودت آنجا پیام ندهی، "
+        "مستقیم جوابش را می‌دهم.",
+    )
+    return True
+
+
+async def answer_contact(app: Any, event: Any, name: str) -> bool:
+    """Answer the contact's last unanswered message right now."""
+    profile, error = await _pick_contact(app, name)
+    if profile is None:
+        await app.reply(event, error)
+        return True
+    chat_id = int(profile["chat_id"])
+    title = str(profile.get("title") or profile.get("username") or chat_id)
+    rows = await app.db.recent_messages(chat_id, 20)
+    last_user = next(
+        (row for row in reversed(rows) if str(row.get("role")) == "user"), None
+    )
+    last_user_id = int((last_user or {}).get("id") or 0)
+    if last_user is None:
+        await app.reply(event, f"پیامی از **{title}** ثبت نشده.")
+        return True
+    if any(
+        str(row.get("role")) == "assistant"
+        and int(row.get("id") or 0) > last_user_id
+        for row in rows
+    ):
+        await app.reply(event, f"پیام بی‌جوابی از **{title}** نیست.")
+        return True
+
+    try:
+        messages = await app.memory.context_for(chat_id, kind="dm", prompt_kwargs={})
+        result = await app.llm.chat(messages)
+        body = (result.text or "").strip()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("manual answer failed for %s: %s", chat_id, exc)
+        await app.reply(event, f"ساختن جواب برای **{title}** نشد: {str(exc)[:150]}")
+        return True
+    if not body:
+        await app.reply(event, f"جوابی برای **{title}** ساخته نشد.")
+        return True
+
+    from ..utils import scrub_referral
+    from .handlers import _strip_self_signature
+
+    body = scrub_referral(_strip_self_signature(body))
+    if not body:
+        body = "پیامت رو دیدم، جوابش رو برات می‌فرستم."
+    if getattr(app.cfg, "dm_bot_notice", False) and getattr(app.cfg, "dm_notice_text", ""):
+        body = f"{body}\n\n{app.cfg.dm_notice_text}"
+    await app.send(chat_id, body)
+    await app.db.add_message(chat_id, "assistant", body)
+    await app.db.set_setting("focus_chat", str(chat_id))
+    await app.db.set_setting(f"no_pause:{chat_id}", "1")
+    app.STATS["answered"] = app.STATS.get("answered", 0) + 1
+    await app.reply(event, f"جواب **{title}** را دادم:\n\n{body[:600]}")
     return True
 
 

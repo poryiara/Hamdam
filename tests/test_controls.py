@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from types import SimpleNamespace
 
 from app.telegram import controls
 
@@ -13,8 +14,8 @@ class FakeDB:
         self.owner_chats: list[dict] = []
         self.messages: dict[int, list[dict]] = {
             111: [
-                {"role": "user", "text": "سلام پوریا", "created_at": 1765000000.0},
-                {"role": "assistant", "text": "سلام، خوبی؟", "created_at": 1765000060.0},
+                {"id": 1, "role": "user", "text": "سلام پوریا", "created_at": 1765000000.0},
+                {"id": 2, "role": "assistant", "text": "سلام، خوبی؟", "created_at": 1765000060.0},
             ]
         }
 
@@ -40,6 +41,11 @@ class FakeDB:
     async def recent_messages(self, chat_id: int, limit: int = 26):
         return self.messages.get(chat_id, [])[:limit]
 
+    async def add_message(self, chat_id, role, text, msg_id=None):
+        self.messages.setdefault(chat_id, []).append(
+            {"id": 99, "role": role, "text": text, "created_at": time.time()}
+        )
+
     async def set_setting(self, key: str, value: str) -> None:
         self.settings[key] = value
 
@@ -53,6 +59,21 @@ class FakeApp:
         self.db.profiles[111] = {"chat_id": 111, "title": "مامان", "mode": ""}
         self.db.profiles[222] = {"chat_id": 222, "title": "دوست کار", "mode": ""}
         self.replies: list[str] = []
+        self.sent: list[tuple] = []
+        self.STATS = {"answered": 0}
+        self.cfg = SimpleNamespace(dm_bot_notice=False, dm_notice_text="")
+        self.llm = SimpleNamespace(chat=self._chat)
+        self.memory = SimpleNamespace(context_for=self._context)
+
+    async def _chat(self, messages, **kwargs):
+        return SimpleNamespace(text="سلام! حالم خوبه")
+
+    async def _context(self, chat_id, **kwargs):
+        return []
+
+    async def send(self, chat_id, text, **kwargs):
+        self.sent.append((chat_id, text))
+        return []
 
     async def reply(self, event, text, **kwargs):
         self.replies.append(text)
@@ -171,3 +192,42 @@ def test_denial_guard_catches_the_false_sentence():
     )
     assert _denies_access("من نمی‌تونم ببینم چت‌های دیگه‌ات رو")
     assert not _denies_access("مامان گفت فردا بیا")
+
+
+def test_parse_answer_and_resume():
+    assert controls.parse_control("با مامان صحبت کن").action == "answer"
+    assert controls.parse_control("با مامان صحبت کن").name == "مامان"
+    assert controls.parse_control("جواب مامان رو بده").action == "answer"
+    assert controls.parse_control("جوابش رو بده").action == "answer"
+    assert controls.parse_control("منظورم این بود از پاز درش بیار").action == "resume"
+    assert controls.parse_control("پازش نکن").action == "resume"
+    assert controls.parse_control("از این به بعد جواب مامان رو خودت بده").action == "unmute"
+
+
+def test_resume_clears_the_pause():
+    app = FakeApp()
+    asyncio.run(controls.resume_contact(app, object()))
+    assert app.db.settings["no_pause:111"] == "1"
+    assert "پاز" in app.replies[-1]
+
+
+def test_answer_sends_a_real_reply_to_the_contact():
+    app = FakeApp()
+    app.db.messages[111].append(
+        {"id": 3, "role": "user", "text": "امروز میای؟", "created_at": 1765000200.0}
+    )
+    asyncio.run(controls.answer_contact(app, object(), "مامان"))
+    assert app.sent and app.sent[0][0] == 111
+    assert app.sent[0][1].startswith("سلام")
+    assert "مامان" in app.replies[-1]
+
+
+def test_answer_skips_when_nothing_is_pending():
+    app = FakeApp()
+    app.db.messages[111] = [
+        {"id": 1, "role": "user", "text": "سلام", "created_at": 1765000000.0},
+        {"id": 2, "role": "assistant", "text": "جواب دادم", "created_at": 1765000060.0},
+    ]
+    asyncio.run(controls.answer_contact(app, object(), "مامان"))
+    assert app.sent == []
+    assert "بی‌جواب" in app.replies[-1]

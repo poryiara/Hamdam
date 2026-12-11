@@ -11,8 +11,8 @@ from telethon import Button, events
 from telethon.tl.types import Channel, Chat, User
 
 from ..ai.tools import Toolbox, ToolContext
-from ..utils import human_delay
-from . import commands, media
+from ..utils import human_delay, scrub_referral
+from . import commands, controls, media
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +62,7 @@ async def _route(app: Any, event: Any) -> None:
         elif text and not app.was_sent_by_me(chat_id, int(message.id), text):
             # the owner typed this himself: useful for style learning
             await app.db.add_message(chat_id, "owner", text, int(message.id))
+            await app.db.set_setting(f"no_pause:{chat_id}", "")
         return
 
     if not is_recent:
@@ -92,8 +93,6 @@ async def handle_saved(app: Any, event: Any) -> None:
 
     if await commands.maybe_switch_provider(app, text):
         return
-
-    from . import controls
 
     if await controls.apply_control(app, event, text):
         return
@@ -152,8 +151,6 @@ async def handle_saved(app: Any, event: Any) -> None:
         return
     if _denies_access(answer):
         # the model forgot its own abilities; show the real transcript instead
-        from . import controls
-
         if not await controls.apply_control(app, event, "چی گفتی"):
             await app.reply(
                 event,
@@ -207,6 +204,12 @@ async def handle_dm(app: Any, event: Any) -> None:
 
     if await _owner_busy(app, chat_id):
         log.info("owner is active in %s; staying quiet", chat_id)
+        return
+
+    if controls.is_private_question(full_text):
+        # owner-only topics never get answered outside Saved Messages
+        log.info("private topic refused for %s", chat_id)
+        await app.reply(event, controls.PRIVATE_REFUSAL)
         return
 
     canned = (await app.db.get_setting(f"autoreply:{chat_id}") or "").strip()
@@ -266,6 +269,10 @@ async def handle_dm(app: Any, event: Any) -> None:
         log.info("owner replied while generating for %s; dropping the draft", chat_id)
         return
     answer = _strip_self_signature(answer)
+    if mode != "ghost":
+        answer = _scrub_referral(answer)
+        if not answer:
+            answer = "پیامت رو دیدم، جوابش رو برات می‌فرستم."
     if app.cfg.dm_bot_notice and mode != "ghost" and text and app.cfg.dm_notice_text:
         answer = f"{answer.rstrip()}\n\n{app.cfg.dm_notice_text}"
     try:
@@ -291,6 +298,8 @@ async def _owner_busy(app: Any, chat_id: int, since: float = 0.0) -> bool:
     Keeps the bot from talking over him: if he wrote in the last
     OWNER_ACTIVE_PAUSE seconds (or after `since`), the bot stays silent.
     """
+    if (await app.db.get_setting(f"no_pause:{chat_id}") or "") == "1":
+        return False
     pause = float(getattr(app.cfg, "owner_active_pause", 0) or 0)
     if pause <= 0:
         return False
@@ -325,6 +334,8 @@ async def _suggest(app: Any, event: Any, chat_id: int, title: str, incoming: str
     if not answer:
         return
     answer = _strip_self_signature(answer)
+    if mode != "ghost":
+        answer = _scrub_referral(answer) or "پیامت رو دیدم، جوابش رو برات می‌فرستم."
     if app.cfg.dm_bot_notice and mode != "ghost" and app.cfg.dm_notice_text:
         answer = f"{answer}\n\n{app.cfg.dm_notice_text}"
     suggestion_id = await app.db.add_message(chat_id, "suggestion", answer, int(event.message.id))
@@ -362,6 +373,10 @@ async def handle_group(app: Any, event: Any) -> None:
     chat_id = int(event.chat_id)
     if not text:
         return
+    if controls.is_private_question(text):
+        log.info("private topic refused in group %s", chat_id)
+        await app.reply(event, controls.PRIVATE_REFUSAL)
+        return
 
     enriched = await media.enrich(app, event)
     full_text = "\n".join(part for part in (text, enriched) if part).strip()
@@ -389,6 +404,9 @@ async def handle_group(app: Any, event: Any) -> None:
 
 # ------------------------------------------------------------------- callbacks
 async def on_callback(app: Any, event: Any) -> None:
+    if not app.is_owner(int(getattr(event, "sender_id", 0) or 0)):
+        await event.answer("این دکمه‌ها مخصوص صاحب حسابه.", alert=True)
+        return
     try:
         data = (event.data or b"").decode()
     except Exception:  # noqa: BLE001
@@ -444,6 +462,9 @@ def _denies_access(text: str) -> bool:
     """Catch the model claiming it cannot see the owner's other chats."""
     squashed = re.sub(r"[\u200c\u200f\s]+", "", text or "")
     return any(mark in squashed for mark in _DENIAL_MARKS)
+
+
+_scrub_referral = scrub_referral
 
 
 def _strip_self_signature(text: str) -> str:

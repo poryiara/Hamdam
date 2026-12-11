@@ -7,7 +7,7 @@ from typing import Any
 
 from ..config import Settings
 from ..db import Database
-from ..utils import extract_json
+from ..utils import extract_json, scrub_referral
 from .llm import LLM
 from .persona import style_prompt, summary_prompt
 
@@ -52,8 +52,12 @@ class MemoryService:
                 merged.append(message)
         return [{"role": m["role"], "content": m["text"]} for m in merged]
 
-    async def facts(self, chat_id: int, global_only: bool = False) -> list[str]:
-        rows = await self.db.memories(None if global_only else chat_id, limit=60)
+    async def facts(
+        self, chat_id: int, global_only: bool = False, local_only: bool = False
+    ) -> list[str]:
+        rows = await self.db.memories(
+            None if global_only else chat_id, limit=60, local_only=local_only
+        )
         return [str(r["text"]) for r in rows]
 
     async def context_for(
@@ -63,8 +67,15 @@ class MemoryService:
 
         profile = await self.db.profile(chat_id)
         summary = await self.db.summary(chat_id)
-        global_facts = await self.facts(chat_id, global_only=True)
-        chat_facts = [] if kind == "saved" else await self.facts(chat_id)
+        # private owner facts never leave the Saved Messages chat
+        global_facts = (
+            await self.facts(chat_id, global_only=True) if kind == "saved" else []
+        )
+        chat_facts = (
+            []
+            if kind == "saved"
+            else await self.facts(chat_id, local_only=True)
+        )
         style_notes = await self.db.get_setting("style_notes")
         owner_name = await self.db.get_setting("owner_name")
         if owner_name and "aliases" not in prompt_kwargs:
@@ -87,7 +98,14 @@ class MemoryService:
         if extra_system:
             system += "\n" + extra_system
         messages = [{"role": "system", "content": system}]
-        messages.extend(await self.history(chat_id))
+        history = await self.history(chat_id)
+        if kind in {"dm", "ghost"}:
+            # the old leaky phrasing must not teach the model to repeat it
+            for row in history:
+                if row.get("role") == "assistant":
+                    row["content"] = scrub_referral(str(row.get("content") or ""))
+            history = [row for row in history if str(row.get("content") or "").strip()]
+        messages.extend(history)
         return messages
 
     # ---------------------------------------------------------------- summarise

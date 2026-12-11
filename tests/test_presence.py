@@ -16,6 +16,9 @@ class FakeDB:
         self.calls += 1
         return self.last
 
+    async def get_setting(self, key, default=""):
+        return default
+
 
 def make_app(last: float, pause: float = 180.0):
     return SimpleNamespace(

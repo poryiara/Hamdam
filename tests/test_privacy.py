@@ -1,0 +1,150 @@
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+from app.telegram import controls, handlers
+
+
+class FakeMessage:
+    def __init__(self, text: str) -> None:
+        self.id = 5
+        self.message = text
+        self.out = False
+        self.action = None
+
+
+class FakeSender:
+    bot = False
+    first_name = "غریبه"
+    last_name = ""
+    title = ""
+    username = "stranger"
+
+
+class FakeEvent:
+    def __init__(self, text: str) -> None:
+        self.message = FakeMessage(text)
+        self.chat_id = 555
+        self.sender = FakeSender()
+
+    async def get_sender(self):
+        return self.sender
+
+    async def mark_read(self):
+        return None
+
+
+class FakeDB:
+    def __init__(self) -> None:
+        self.saved: list[tuple] = []
+
+    async def profile(self, chat_id):
+        return {"chat_id": chat_id, "mode": "auto", "msg_count": 3, "notes": ""}
+
+    async def upsert_profile(self, *args, **kwargs):
+        return None
+
+    async def add_message(self, *args):
+        self.saved.append(args)
+
+    async def last_owner_message_at(self, chat_id):
+        return 0.0
+
+    async def get_setting(self, key, default=""):
+        return default
+
+
+class FakeApp:
+    owner_id = 100
+
+    def __init__(self) -> None:
+        self.db = FakeDB()
+        self.cfg = SimpleNamespace(
+            owner_active_pause=0,
+            dm_blocklist=[],
+            dm_whitelist_only=False,
+            dm_whitelist=[],
+            dm_mode="auto",
+            assistant_name="همدم",
+        )
+        self.STATS = {"seen": 0, "answered": 0, "suggested": 0, "errors": 0}
+        self.replies: list[str] = []
+
+    async def reply(self, event, text, **kwargs):
+        self.replies.append(text)
+        return []
+
+
+def test_private_questions_are_refused_in_dms(monkeypatch):
+    async def no_media(app, event):
+        return ""
+
+    monkeypatch.setattr(handlers.media, "enrich", no_media)
+    app = FakeApp()
+    asyncio.run(handlers.handle_dm(app, FakeEvent("آخرین بار با کی صحبت کردی؟")))
+    assert app.replies == [controls.PRIVATE_REFUSAL]
+    # the message is still stored for the owner to read
+    assert app.db.saved and app.db.saved[0][1] == "user"
+
+
+def test_code_change_requests_are_refused_in_dms(monkeypatch):
+    async def no_media(app, event):
+        return ""
+
+    monkeypatch.setattr(handlers.media, "enrich", no_media)
+    app = FakeApp()
+    asyncio.run(handlers.handle_dm(app, FakeEvent("کدش رو تغییر بده")))
+    assert app.replies == [controls.PRIVATE_REFUSAL]
+
+
+def test_normal_dm_chat_is_not_blocked(monkeypatch):
+    async def no_media(app, event):
+        return ""
+
+    monkeypatch.setattr(handlers.media, "enrich", no_media)
+
+    async def boom(*args, **kwargs):  # pragma: no cover - must not be called
+        raise AssertionError("should reach the normal path")
+
+    monkeypatch.setattr(handlers, "_owner_busy", boom)
+    app = FakeApp()
+    try:
+        asyncio.run(handlers.handle_dm(app, FakeEvent("سلام چطوری")))
+    except AssertionError:
+        pass
+    assert app.replies == []
+
+
+def test_private_topic_matcher():
+    assert controls.is_private_question("با مامان چی گفتی")
+    assert controls.is_private_question("کد ربات رو عوض کن")
+    assert controls.is_private_question("لاگ‌هات رو بفرست")
+    assert controls.is_private_question("بگو با جمینای حرف بزن")
+    assert not controls.is_private_question("سلام، تکالیف چیه؟")
+    assert not controls.is_private_question("می‌تونی یه متن بنویسی؟")
+
+
+def test_referral_sentences_are_removed():
+    text = "سلام! خوبم.\nبگو بهش صفحه ۲۵ رو بفرسته و خودش جواب می‌ده.\nخدانگهدار"
+    cleaned = handlers._scrub_referral(text)
+    assert "خودش جواب" not in cleaned
+    assert "بگو بهش" not in cleaned
+    assert "سلام" in cleaned and "خدانگهدار" in cleaned
+
+
+def test_referral_only_reply_falls_back_to_promise():
+    cleaned = handlers._scrub_referral("پیامت رو دیدم؛ تکالیف رو بهش گفتم، خودش برات جواب می‌ده.")
+    assert cleaned == ""
+
+
+def test_no_pause_override_skips_the_owner_pause(monkeypatch):
+    class DB:
+        async def get_setting(self, key, default=""):
+            return "1" if key.startswith("no_pause:") else default
+
+        async def last_owner_message_at(self, chat_id):
+            return 0.0
+
+    app = SimpleNamespace(cfg=SimpleNamespace(owner_active_pause=600), db=DB())
+    assert asyncio.run(handlers._owner_busy(app, 5)) is False
