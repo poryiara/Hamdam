@@ -409,7 +409,12 @@ class Toolbox:
                 label = f"جواب ثابت: {canned[:60]}"
             last = float(row.get("last_msg") or row.get("last_seen") or 0)
             ago = fmt_duration(now - last) if last else "—"
-            out.append(f"- {name} ({row['chat_id']}): {label}، آخرین پیام {ago} پیش")
+            mine = float(row.get("owner_last") or 0)
+            mine_ago = f"{fmt_duration(now - mine)} پیش" if mine else "هنوز پیامی نفرستادی"
+            out.append(
+                f"- {name} ({row['chat_id']}): {label}، آخرین فعالیت {ago} پیش، "
+                f"آخرین پیام خودت {mine_ago}"
+            )
         return "\n".join(out)
 
     async def _find_contact(self, name: str) -> dict[str, Any] | None:

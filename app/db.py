@@ -313,6 +313,26 @@ class Database:
         )
         return [dict(r) for r in await cur.fetchall()]
 
+    async def last_sent_chats(
+        self, limit: int = 5, exclude: int | None = None
+    ) -> list[dict[str, Any]]:
+        """Chats something was actually sent to, by the owner or by the bot.
+
+        The bot replies on the owner's behalf, so "who did I message last"
+        must count those too; otherwise the busiest chat wins the answer.
+        """
+        cur = await self.db.execute(
+            "SELECT m.chat_id AS chat_id, MAX(m.created_at) AS t, "
+            "p.title AS title, p.username AS username, "
+            "(SELECT x.role FROM messages x WHERE x.chat_id = m.chat_id "
+            " AND x.role IN ('owner','assistant') ORDER BY x.id DESC LIMIT 1) AS who "
+            "FROM messages m LEFT JOIN profiles p ON p.chat_id = m.chat_id "
+            "WHERE m.role IN ('owner','assistant') AND (? IS NULL OR m.chat_id <> ?) "
+            "GROUP BY m.chat_id ORDER BY t DESC LIMIT ?",
+            (exclude, exclude, limit),
+        )
+        return [dict(r) for r in await cur.fetchall()]
+
     async def profiles_by_mode(self, mode: str, limit: int = 20) -> list[dict[str, Any]]:
         cur = await self.db.execute(
             "SELECT * FROM profiles WHERE mode=? ORDER BY last_seen DESC LIMIT ?",
@@ -429,7 +449,9 @@ class Database:
         """Contacts with their last activity and saved mode, newest first."""
         cur = await self.db.execute(
             "SELECT p.*, (SELECT MAX(m.created_at) FROM messages m WHERE m.chat_id=p.chat_id) "
-            "AS last_msg FROM profiles p ORDER BY COALESCE(last_msg, p.last_seen) DESC LIMIT ?",
+            "AS last_msg, (SELECT MAX(o.created_at) FROM messages o "
+            "WHERE o.chat_id=p.chat_id AND o.role='owner') AS owner_last "
+            "FROM profiles p ORDER BY COALESCE(last_msg, p.last_seen) DESC LIMIT ?",
             (limit,),
         )
         return [dict(r) for r in await cur.fetchall()]

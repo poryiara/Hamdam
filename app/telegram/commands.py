@@ -663,6 +663,55 @@ async def maybe_today(app: Any, text: str) -> bool:
     return True
 
 
+LAST_PERSON_RE = re.compile(
+    r"آخرین\s*(?:نفر|کسی|شخص|مخاطب|چت|جایی|جا)"
+    r"|(?:به|با)\s*کی\s*(?:پیام|چت|حرف|صحبت)\s*(?:دادی|دادم|زدی|کردم|کردی)"
+    r"|آخرین\s*بار\s*(?:به\s*کی|با\s*کی|کجا)"
+)
+
+
+async def maybe_last_person(app: Any, text: str) -> bool:
+    """Answer 'who did I message last' from real outgoing rows.
+
+    Both the owner's own messages and the replies the bot sent on his behalf
+    count, because from the outside they are the same thing: a message went
+    out to that chat. Contact activity alone was never the answer.
+    """
+    low = (text or "").lower().replace("\u200c", "")
+    if not LAST_PERSON_RE.search(low):
+        return False
+    owner_id = int(getattr(app.cfg, "owner_id", 0) or 0)
+    rows = await app.db.last_sent_chats(limit=5, exclude=owner_id or None)
+    if not rows:
+        await app.send_owner(
+            "به هیچ مخاطبی پیامی فرستاده نشده؛ پس نمی‌توانم بگویم آخرین نفر کی بوده."
+        )
+        return True
+
+    def label(row: dict[str, Any]) -> str:
+        return str(row.get("title") or row.get("username") or row["chat_id"])
+
+    def sender(row: dict[str, Any]) -> str:
+        return "خودت" if str(row.get("who") or "") == "owner" else "من به‌جای تو"
+
+    now = time.time()
+    zone = tzinfo(app.cfg.timezone)
+    first = rows[0]
+    when = datetime.fromtimestamp(float(first["t"]), zone)
+    lines = [
+        f"آخرین جایی که پیام رفت: **{label(first)}** — "
+        f"{when:%H:%M} ({fmt_duration(now - float(first['t']))} پیش)، از طرف {sender(first)}"
+    ]
+    if len(rows) > 1:
+        lines.append("قبل از او:")
+        for row in rows[1:]:
+            lines.append(
+                f"- {label(row)} — {fmt_duration(now - float(row['t']))} پیش، از طرف {sender(row)}"
+            )
+    await app.send_owner("\n".join(lines))
+    return True
+
+
 async def maybe_switch_provider(app: Any, text: str) -> bool:
     """Understand plain-language model switching, without asking the model.
 
