@@ -29,10 +29,60 @@ class ToolContext:
     kind: str = "saved"
 
 
+async def today_report(db: Database, cfg: Settings) -> str:
+    """Count today's activity straight from the database.
+
+    No model is involved: every number here is a real row, so the bot can
+    never invent how many messages or who is waiting for an answer.
+    """
+    now = datetime.now(tzinfo(cfg.timezone))
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    rows = await db.activity_since(start.timestamp(), limit=40)
+    owner_id = int(getattr(cfg, "owner_id", 0) or 0)
+
+    incoming = replies = owned = 0
+    waiting: list[str] = []
+    top: list[tuple[str, int]] = []
+    for row in rows:
+        chat_id = int(row.get("chat_id") or 0)
+        got = int(row.get("incoming") or 0)
+        said = int(row.get("owner_msgs") or 0)
+        answered = int(row.get("replies") or 0)
+        if owner_id and chat_id == owner_id:
+            owned += got + said
+            continue
+        incoming += got
+        replies += answered
+        owned += said
+        if got:
+            name = str(row.get("title") or row.get("username") or chat_id).strip()
+            top.append((name, got))
+            if str(row.get("last_role") or "") == "user":
+                waiting.append(name)
+
+    stamp = now.strftime("%H:%M")
+    if not (incoming or replies or owned):
+        return f"**خلاصه‌ی امروز** — تا ساعت {stamp}\nامروز هنوز هیچ پیامی ثبت نشده."
+
+    top.sort(key=lambda row: -row[1])
+    lines = [f"**خلاصه‌ی امروز** — تا ساعت {stamp}"]
+    lines.append(f"- از مخاطبین: {incoming} پیام از {len(top)} نفر")
+    lines.append(f"- جواب‌های من: {replies}")
+    lines.append(f"- پیام‌های خودت: {owned}")
+    if waiting:
+        lines.append("- منتظر جواب: " + "، ".join(waiting[:6]))
+    if top:
+        best = "، ".join(f"{name} ({count})" for name, count in top[:5])
+        lines.append(f"- فعال‌ترین‌ها: {best}")
+    reminders = await db.pending_reminders()
+    if reminders:
+        lines.append(f"- یادآورهای باز: {len(reminders)}")
+    return "\n".join(lines)
+
+
 class Toolbox:
     def __init__(self, ctx: ToolContext) -> None:
         self.ctx = ctx
-
     # ----------------------------------------------------------------- schemas
     def schemas(self) -> list[dict[str, Any]]:
         tools: list[dict[str, Any]] = [
@@ -127,6 +177,15 @@ class Toolbox:
             )
             tools.append(
                 _fn(
+                    "today_summary",
+                    "خلاصه‌ی امروز از دیتابیس: چند پیام از چند مخاطب آمده، چند جواب داده شده، "
+                    "چه کسی منتظر جواب است و چند یادآور باز است. برای «امروز چی شد»، "
+                    "«خلاصه‌ی امروز» و «چند تا جواب دادی». هر عدد واقعی است.",
+                    {},
+                )
+            )
+            tools.append(
+                _fn(
                     "active_owner_chats",
                     "چت‌هایی که خود پوریا در ۴۵ دقیقه‌ی اخیر در آن‌ها پیام داده و ربات باید ساکت بماند.",
                     {},
@@ -186,6 +245,7 @@ class Toolbox:
             "read_contact": self._read_contact,
             "control_contact": self._control_contact,
             "active_owner_chats": self._active_owner_chats,
+            "today_summary": self._today_summary,
         }
         handler = handlers.get(name)
         if not handler:
@@ -198,6 +258,9 @@ class Toolbox:
 
     async def _current_time(self, _: dict[str, Any]) -> str:
         return now_str(self.ctx.cfg.timezone)
+
+    async def _today_summary(self, _: dict[str, Any]) -> str:
+        return await today_report(self.ctx.db, self.ctx.cfg)
 
     async def _set_reminder(self, args: dict[str, Any]) -> str:
         text = str(args.get("text") or "").strip()

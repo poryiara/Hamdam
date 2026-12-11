@@ -297,6 +297,22 @@ class Database:
         )
         return [dict(r) for r in await cur.fetchall()]
 
+    async def activity_since(self, since: float, limit: int = 12) -> list[dict[str, Any]]:
+        """Per-chat message counts since a timestamp, newest activity first."""
+        cur = await self.db.execute(
+            "SELECT m.chat_id AS chat_id, "
+            "SUM(CASE WHEN m.role='user' THEN 1 ELSE 0 END) AS incoming, "
+            "SUM(CASE WHEN m.role='assistant' THEN 1 ELSE 0 END) AS replies, "
+            "SUM(CASE WHEN m.role='owner' THEN 1 ELSE 0 END) AS owner_msgs, "
+            "MAX(m.created_at) AS last_at, p.title AS title, p.username AS username, "
+            "(SELECT x.role FROM messages x WHERE x.chat_id = m.chat_id "
+            " ORDER BY x.id DESC LIMIT 1) AS last_role "
+            "FROM messages m LEFT JOIN profiles p ON p.chat_id = m.chat_id "
+            "WHERE m.created_at >= ? GROUP BY m.chat_id ORDER BY last_at DESC LIMIT ?",
+            (since, limit),
+        )
+        return [dict(r) for r in await cur.fetchall()]
+
     async def profiles_by_mode(self, mode: str, limit: int = 20) -> list[dict[str, Any]]:
         cur = await self.db.execute(
             "SELECT * FROM profiles WHERE mode=? ORDER BY last_seen DESC LIMIT ?",

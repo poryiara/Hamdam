@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ..ai.persona import summary_prompt
+from ..ai.tools import today_report
 from ..ai.triage import is_question
 from . import dev
 from ..config import Settings
@@ -46,6 +47,7 @@ ALIASES = {
     "ایدی": "id",
     "بهترین": "best",
     "مغز": "brain",
+    "امروز": "today",
     "توسعه": "dev",
     "لاگ": "logs",
     "ریستارت": "restart",
@@ -81,7 +83,7 @@ HELP = """**راهنمای همدم**
 `/model [نام]` تعویض مدل — `/model list` مدل‌های رایگان
 `/brain` وضعیت دو مدل و مسیریابی — `/best on|off` مسیریابی هوشمند
 `/search on|off` — `/voice on|off`
-`/stats` مصرف و وضعیت — `/backup` فایل پشتیبان
+`/stats` مصرف و وضعیت — `/today` خلاصه‌ی امروز از دیتابیس — `/backup` فایل پشتیبان
 
 **خودت رو تغییر بده**
 `/dev <دستور>` ساخت تغییر با تست و دکمه تأیید — `/dev on|off`
@@ -424,6 +426,10 @@ async def cmd_stats(app: Any, event: Any, args: str) -> None:
     )
 
 
+async def cmd_today(app: Any, event: Any, args: str) -> None:
+    await app.reply(event, await today_report(app.db, app.cfg))
+
+
 async def cmd_chats(app: Any, event: Any, args: str) -> None:
     rows = await app.db.iter_all_chats()
     if not rows:
@@ -640,6 +646,23 @@ async def maybe_report_quota(app: Any, text: str) -> bool:
     return True
 
 
+TODAY_RE = re.compile(
+    r"(?:خلاصه|گزارش|آمار)\s*(?:ی\s*)?(?:امروز|روز)|"
+    r"امروز\s*(?:چی|چیکار|چه\s*کار|چخبر|چیه|چطور)\s*(?:شد|کردم|گذشت|بود|هست)?|"
+    r"(?:چند|چه)\s*(?:پیام|نفر|جواب|مخاطب)\s*.*امروز|"
+    r"امروز\s*(?:چند|چه)\s*(?:پیام|نفر|جواب)"
+)
+
+
+async def maybe_today(app: Any, text: str) -> bool:
+    """Answer 'خلاصه‌ی امروز' from real rows, never from the model's guess."""
+    low = (text or "").lower().replace("\u200c", "")
+    if not TODAY_RE.search(low):
+        return False
+    await app.send_owner(await today_report(app.db, app.cfg))
+    return True
+
+
 async def maybe_switch_provider(app: Any, text: str) -> bool:
     """Understand plain-language model switching, without asking the model.
 
@@ -775,6 +798,7 @@ HANDLERS = {
     "remind": cmd_remind,
     "reminders": cmd_reminders,
     "stats": cmd_stats,
+    "today": cmd_today,
     "chats": cmd_chats,
     "backup": cmd_backup,
     "settings": cmd_settings,
