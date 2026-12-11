@@ -149,6 +149,7 @@ class Settings:
         return replace(
             self,
             api_key=self.second_api_key,
+            api_key_2="",
             base_url=self.second_base_url,
             model=self.second_model or "auto",
             vision_model="",

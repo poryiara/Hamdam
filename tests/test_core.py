@@ -303,3 +303,20 @@ def test_groq_gets_extra_models_with_their_own_quota(tmp_path):
         assert "llama-3.3-70b-versatile" in chain
     finally:
         asyncio.run(llm.close())
+
+
+def test_second_provider_never_gets_the_first_providers_keys(tmp_path):
+    cfg = make_cfg(tmp_path)
+    cfg.api_key = "groq-one"
+    cfg.api_key_2 = "groq-two"
+    cfg.second_api_key = "gemini-key"
+    cfg.second_base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+    second = cfg.secondary()
+    assert second is not None
+    assert second.api_key == "gemini-key"
+    assert second.api_key_2 == ""
+    llm = LLM(second)
+    try:
+        assert llm._keys == ["gemini-key"]
+    finally:
+        asyncio.run(llm.close())
