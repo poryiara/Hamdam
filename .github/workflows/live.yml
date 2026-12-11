@@ -103,6 +103,30 @@ jobs:
           }
           api="https://api.github.com/repos/${{ github.repository }}"
           auth="Authorization: Bearer ${{ github.token }}"
+          # memory is saved here too, not only at the end, so switching the bot
+          # off in the middle of a 6-hour run never loses the conversation
+          push_state() {
+            files=""
+            for f in hamdam.db hamdam.db-wal hamdam.db-shm hamdam.session; do
+              [ -f "data/$f" ] && files="$files $f"
+            done
+            [ -z "$files" ] && return 0
+            tar czf /tmp/state.tar.gz -C data $files 2>/dev/null || return 0
+            openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:DB_KEY \
+              -in /tmp/state.tar.gz -out /tmp/state.tar.gz.enc 2>/dev/null || return 0
+            rm -rf /tmp/staterepo
+            git init -q /tmp/staterepo
+            cd /tmp/staterepo
+            git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}"
+            git checkout -q --orphan state
+            mkdir -p data
+            cp /tmp/state.tar.gz.enc data/state.tar.gz.enc
+            git add -f data/state.tar.gz.enc
+            git -c user.name=hamdam-bot -c user.email=hamdam-bot@users.noreply.github.com \
+              commit -q -m "state $(date -u +%FT%TZ)"
+            git push -q -f origin HEAD:state || true
+            cd - >/dev/null
+          }
           mark_good() {
             curl -s -X POST -H "$auth" -H "Accept: application/vnd.github+json" \
               -d "{\"ref\":\"refs/tags/good\",\"sha\":\"$GITHUB_SHA\"}" \
@@ -126,6 +150,7 @@ jobs:
               sleep 120
               n=$((n + 1))
               push_log
+              [ $((n % 5)) = 0 ] && push_state
               [ "$n" = "5" ] && mark_good
             done ) &
           LOG_PID=$!

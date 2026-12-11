@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="theme-color" content="#05060b">
+<title>همدم · کنترل</title>
+<style>
+  :root{
+    --on:#22e6a1; --off:#ff4d6d; --wait:#ffc857;
+    --ink:#e9edf7; --dim:#8b93a7; --card:rgba(17,20,32,.72);
+    --line:rgba(255,255,255,.09);
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%}
+  body{
+    margin:0;background:#05060b;color:var(--ink);
+    font-family:"Vazirmatn","Segoe UI",Tahoma,system-ui,sans-serif;
+    display:flex;align-items:center;justify-content:center;
+    overflow:hidden;
+  }
+  /* ---------- aurora background ---------- */
+  .sky{position:fixed;inset:-20%;z-index:0;filter:blur(70px);opacity:.55}
+  .sky span{position:absolute;border-radius:50%;mix-blend-mode:screen;animation:drift 18s ease-in-out infinite}
+  .sky span:nth-child(1){width:46vmax;height:46vmax;left:8%;top:6%;background:#1f6feb;animation-delay:-2s}
+  .sky span:nth-child(2){width:40vmax;height:40vmax;right:4%;top:18%;background:#7c3aed;animation-delay:-7s}
+  .sky span:nth-child(3){width:34vmax;height:34vmax;left:28%;bottom:6%;background:#0ea5a5;animation-delay:-12s}
+  @keyframes drift{
+    0%,100%{transform:translate3d(0,0,0) scale(1)}
+    33%{transform:translate3d(6vmax,-4vmax,0) scale(1.12)}
+    66%{transform:translate3d(-5vmax,5vmax,0) scale(.94)}
+  }
+  .grain{position:fixed;inset:0;z-index:1;pointer-events:none;opacity:.35;
+    background-image:radial-gradient(rgba(255,255,255,.05) 1px,transparent 1px);
+    background-size:3px 3px;mix-blend-mode:overlay}
+  /* ---------- card ---------- */
+  .wrap{position:relative;z-index:2;width:min(440px,92vw)}
+  .card{
+    position:relative;border-radius:30px;padding:26px 22px 22px;
+    background:var(--card);backdrop-filter:blur(22px) saturate(140%);
+    border:1px solid var(--line);
+    box-shadow:0 30px 80px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.06);
+    overflow:hidden;
+  }
+  .card::before{
+    content:"";position:absolute;inset:-2px;border-radius:32px;padding:1px;
+    background:conic-gradient(from var(--a,0deg),transparent 0 55%,rgba(34,230,161,.5) 70%,rgba(124,58,237,.55) 85%,transparent 100%);
+    -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
+    -webkit-mask-composite:xor;mask-composite:exclude;
+    animation:spin 9s linear infinite;pointer-events:none;
+  }
+  @property --a{syntax:"<angle>";initial-value:0deg;inherits:false}
+  @keyframes spin{to{--a:360deg}}
+  h1{font-size:15px;margin:0 0 2px;font-weight:700;letter-spacing:.2px}
+  .sub{font-size:12px;color:var(--dim)}
+  /* ---------- power orb ---------- */
+  .orb-area{display:grid;place-items:center;padding:26px 0 18px;position:relative}
+  .ring{position:absolute;width:196px;height:196px;border-radius:50%;
+    border:1px solid rgba(255,255,255,.08)}
+  .ring.b{width:152px;height:152px;border-style:dashed;opacity:.7;animation:rot 14s linear infinite}
+  @keyframes rot{to{transform:rotate(360deg)}}
+  .halo{position:absolute;width:200px;height:200px;border-radius:50%;
+    background:radial-gradient(circle,var(--glow,rgba(255,255,255,.2)) 0%,transparent 62%);
+    filter:blur(18px);opacity:.75;transition:background .5s ease}
+  .orb{
+    width:132px;height:132px;border-radius:50%;border:0;cursor:pointer;position:relative;
+    background:radial-gradient(circle at 32% 26%,#2a3045,#12141f 72%);
+    box-shadow:inset 0 2px 10px rgba(255,255,255,.12),inset 0 -10px 24px rgba(0,0,0,.7),
+               0 0 0 1px rgba(255,255,255,.1),0 18px 44px rgba(0,0,0,.6);
+    display:grid;place-items:center;transition:transform .16s ease,box-shadow .3s ease;
+  }
+  .orb:active{transform:scale(.96)}
+  .orb svg{width:52px;height:52px;stroke:var(--state,#8b93a7);stroke-width:2.2;fill:none;
+    stroke-linecap:round;transition:stroke .4s ease;filter:drop-shadow(0 0 12px var(--state,#0000))}
+  .orb.live{animation:breathe 2.6s ease-in-out infinite}
+  @keyframes breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.035)}}
+  .pulse{position:absolute;width:132px;height:132px;border-radius:50%;border:1px solid var(--state,#333);
+    opacity:0;animation:ripple 2.8s ease-out infinite}
+  @keyframes ripple{0%{transform:scale(1);opacity:.5}100%{transform:scale(1.65);opacity:0}}
+  /* ---------- status ---------- */
+  .state{display:flex;justify-content:center;gap:8px;align-items:center;font-size:14px;font-weight:600;
+    margin-bottom:4px;flex-wrap:wrap}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--state,#8b93a7);
+    box-shadow:0 0 12px var(--state,#0000)}
+  .meta{text-align:center;font-size:11.5px;color:var(--dim);margin-top:6px;line-height:1.9;
+    font-variant-numeric:tabular-nums;direction:ltr}
+  .meta b{color:#cfd6e8;font-weight:600}
+  /* ---------- buttons ---------- */
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px}
+  .row.one{grid-template-columns:1fr}
+  button.act{
+    position:relative;border-radius:16px;padding:14px 10px;font-family:inherit;font-size:13.5px;
+    font-weight:700;color:var(--ink);cursor:pointer;border:1px solid var(--line);
+    background:linear-gradient(180deg,rgba(255,255,255,.07),rgba(255,255,255,.02));
+    transition:transform .14s ease,box-shadow .25s ease,border-color .25s;
+    overflow:hidden;
+  }
+  button.act:hover{transform:translateY(-2px);border-color:rgba(255,255,255,.22)}
+  button.act:active{transform:translateY(0) scale(.985)}
+  button.act::after{content:"";position:absolute;inset:0;background:radial-gradient(200px circle at var(--x,50%) var(--y,50%),rgba(255,255,255,.16),transparent 55%);opacity:0;transition:opacity .25s}
+  button.act:hover::after{opacity:1}
+  button.act.on{box-shadow:0 12px 32px rgba(34,230,161,.16);border-color:rgba(34,230,161,.35)}
+  button.act.danger{box-shadow:0 12px 32px rgba(255,77,109,.14);border-color:rgba(255,77,109,.32)}
+  button.act.ghost{background:transparent;color:var(--dim);font-weight:500;font-size:12px;padding:10px;
+    box-shadow:none;border-color:transparent}
+  button.act:disabled{opacity:.45;cursor:not-allowed;transform:none}
+  .msg{margin-top:12px;font-size:12px;text-align:center;min-height:16px;color:var(--dim)}
+  .msg.ok{color:var(--on)} .msg.err{color:var(--off)}
+  /* ---------- lock ---------- */
+  .lock{position:absolute;inset:0;z-index:5;display:grid;place-items:center;padding:22px;
+    background:rgba(5,6,11,.92);backdrop-filter:blur(10px);border-radius:30px;
+    transition:opacity .35s ease,visibility .35s}
+  .lock.hide{opacity:0;visibility:hidden}
+  .lock h2{margin:0 0 4px;font-size:16px}
+  .lock p{margin:0 0 16px;font-size:12px;color:var(--dim);line-height:1.9}
+  input{width:100%;padding:14px 16px;border-radius:14px;border:1px solid var(--line);
+    background:rgba(255,255,255,.04);color:var(--ink);font-family:inherit;font-size:15px;
+    outline:none;transition:border-color .2s,box-shadow .2s;text-align:center}
+  input:focus{border-color:rgba(34,230,161,.5);box-shadow:0 0 0 4px rgba(34,230,161,.1)}
+  .lock.shake{animation:shake .4s}
+  @keyframes shake{10%,90%{transform:translateX(-2px)}30%,70%{transform:translateX(4px)}50%{transform:translateX(-6px)}}
+  .hint{font-size:11px;color:var(--dim);margin-top:10px;text-align:center;line-height:1.9}
+  .toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);z-index:9;
+    background:rgba(17,20,32,.95);border:1px solid var(--line);color:var(--ink);
+    padding:11px 18px;border-radius:999px;font-size:12.5px;opacity:0;transition:.3s;pointer-events:none}
+  .toast.show{opacity:1;transform:translate(-50%,0)}
+  @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="sky"><span></span><span></span><span></span></div>
+<div class="grain"></div>
+
+<div class="wrap">
+  <div class="card" id="card">
+    <h1>همدم</h1>
+    <div class="sub">کنترل از راه دور · GitHub Actions</div>
+
+    <div class="orb-area">
+      <div class="halo" id="halo"></div>
+      <div class="ring"></div>
+      <div class="ring b"></div>
+      <button class="orb" id="orb" aria-label="روشن یا خاموش">
+        <svg viewBox="0 0 24 24"><path d="M12 3v9"/><path d="M7.4 6.2a8 8 0 1 0 9.2 0"/></svg>
+      </button>
+    </div>
+
+    <div class="state"><span class="dot" id="dot"></span><span id="stateText">در حال بررسی…</span></div>
+    <div class="meta" id="meta"></div>
+
+    <div class="row">
+      <button class="act on" id="btnOn">روشن</button>
+      <button class="act danger" id="btnOff">خاموش</button>
+    </div>
+    <div class="row one">
+      <button class="act" id="btnRestart">ری‌استارت</button>
+    </div>
+    <div class="row one">
+      <button class="act ghost" id="btnOut">قفل کردن</button>
+    </div>
+
+    <div class="msg" id="msg"></div>
+
+    <!-- lock layer -->
+    <div class="lock" id="lock">
+      <div style="width:100%;text-align:center">
+        <h2>ورود مدیر</h2>
+        <p>رمز را بزن تا کنترل باز شود.</p>
+        <input id="pass" type="password" inputmode="text" autocomplete="current-password" placeholder="رمز">
+        <div class="row one" style="margin-top:12px">
+          <button class="act on" id="btnUnlock">باز کردن</button>
+        </div>
+        <div class="hint" id="lockHint"></div>
+        <div id="tokenBox" style="display:none;margin-top:14px">
+          <p style="margin:0 0 8px">توکن گیت‌هاب (فقط یک‌بار، روی همین دستگاه می‌ماند):</p>
+          <input id="token" type="password" placeholder="github_pat_…" autocomplete="off">
+          <div class="row one" style="margin-top:12px">
+            <button class="act" id="btnToken">ذخیره و اتصال</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const REPO = "poryiara/hamdam";
+const PASS_HASH = "d69a549acda17209e2c59234e6ff69c4d037b42606e9ca6d300d0d6c0ab1246f";
+const LS_TOKEN = "hamdam.gh.token";
+const LS_UNLOCK = "hamdam.unlocked";
+
+const $ = (id) => document.getElementById(id);
+const card = $("card"), lock = $("lock"), orb = $("orb");
+
+let token = localStorage.getItem(LS_TOKEN) || "";
+let busy = false;
+
+/* ---------------------------------------------------------------- helpers */
+async function sha256(text){
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2,"0")).join("");
+}
+function toast(text){
+  const t = $("toast"); t.textContent = text; t.classList.add("show");
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2400);
+}
+function say(text, kind){
+  const m = $("msg"); m.textContent = text || "";
+  m.className = "msg" + (kind ? " " + kind : "");
+  if (text) toast(text);
+}
+function when(iso){
+  if (!iso) return "—";
+  const d = new Date(iso);
+  const diff = Math.floor((Date.now() - d.getTime())/1000);
+  if (diff < 90) return diff + " ثانیه پیش";
+  if (diff < 5400) return Math.floor(diff/60) + " دقیقه پیش";
+  if (diff < 172800) return Math.floor(diff/3600) + " ساعت پیش";
+  return Math.floor(diff/86400) + " روز پیش";
+}
+
+async function api(path, options = {}){
+  const res = await fetch("https://api.github.com" + path, {
+    ...options,
+    headers: {
+      "Authorization": "Bearer " + token,
+      "Accept": "application/vnd.github+json",
+      "Content-Type": "application/json",
+      ...(options.headers || {})
+    }
+  });
+  let body = null;
+  try { body = await res.json(); } catch (_) {}
+  if (!res.ok && res.status !== 404){
+    const e = new Error((body && body.message) || ("HTTP " + res.status));
+    e.status = res.status; throw e;
+  }
+  return { status: res.status, body };
+}
+
+/* ------------------------------------------------------------------ state */
+function paint(state){
+  const map = {
+    on:    { color:"#22e6a1", text:"روشن است",    glow:"rgba(34,230,161,.55)" },
+    off:   { color:"#ff4d6d", text:"خاموش است",   glow:"rgba(255,77,109,.5)"  },
+    wait:  { color:"#ffc857", text:"در حال بیدار شدن", glow:"rgba(255,200,87,.5)" },
+    error: { color:"#8b93a7", text:"وضعیت نامعلوم", glow:"rgba(139,147,167,.35)" }
+  };
+  const s = map[state] || map.error;
+  document.documentElement.style.setProperty("--state", s.color);
+  $("dot").style.background = s.color;
+  $("halo").style.background = "radial-gradient(circle," + s.glow + " 0%,transparent 62%)";
+  orb.style.setProperty("--state", s.color);
+  orb.classList.toggle("live", state === "on");
+  const pulse = card.querySelector(".pulse");
+  if (state === "on" && !pulse){
+    const p = document.createElement("div");
+    p.className = "pulse"; orb.parentNode.insertBefore(p, orb);
+  } else if (state !== "on" && pulse){ pulse.remove(); }
+  $("stateText").textContent = s.text;
+}
+
+async function refresh(){
+  if (!token) return;
+  try{
+    const run = await api(`/repos/${REPO}/actions/workflows/live.yml/runs?per_page=1`);
+    const marker = await api(`/repos/${REPO}/git/ref/heads/bot-off`);
+    const r = (run.body && run.body.workflow_runs || [])[0];
+    const isOff = marker.status === 200;
+    if (isOff) paint("off");
+    else if (r && (r.status === "in_progress")) paint("on");
+    else if (r && (r.status === "queued" || r.status === "pending" || r.status === "waiting")) paint("wait");
+    else paint(r ? "off" : "error");
+
+    const bits = [];
+    if (r){
+      bits.push(`<b>${r.head_sha.slice(0,7)}</b> · ${when(r.run_started_at || r.created_at)}`);
+      bits.push(r.conclusion ? `آخرین اجرا: ${r.conclusion}` : `اجرا: ${r.status}`);
+    }
+    bits.push(isOff ? "قفل: بله" : "قفل: خیر");
+    $("meta").innerHTML = bits.join(" · ");
+  }catch(err){
+    paint("error");
+    if (err.status === 401){ say("توکن معتبر نیست؛ دوباره وارد کن.", "err"); lock_now(true); }
+    else say(err.message, "err");
+  }
+}
+
+/* ---------------------------------------------------------------- actions */
+async function dispatchPower(state){
+  return api(`/repos/${REPO}/actions/workflows/power.yml/dispatches`, {
+    method: "POST",
+    body: JSON.stringify({ ref: "main", inputs: { state } })
+  });
+}
+async function dispatchLive(){
+  return api(`/repos/${REPO}/actions/workflows/live.yml/dispatches`, {
+    method: "POST", body: JSON.stringify({ ref: "main" })
+  });
+}
+
+async function guard(fn){
+  if (busy || !token) return;
+  busy = true;
+  [...document.querySelectorAll("button.act")].forEach(b => b.disabled = true);
+  try { await fn(); } catch (err){ say(err.message, "err"); }
+  finally {
+    busy = false;
+    [...document.querySelectorAll("button.act")].forEach(b => b.disabled = false);
+    setTimeout(refresh, 2200);
+  }
+}
+
+async function turnOn(){
+  await guard(async () => {
+    say("دارم روشن می‌کنم…");
+    await dispatchPower("on");
+    paint("wait");
+    say("دستور روشن‌شدن رفت.", "ok");
+  });
+}
+async function turnOff(){
+  await guard(async () => {
+    say("دارم خاموش می‌کنم…");
+    await dispatchPower("off");
+    paint("off");
+    say("خاموش شد. حافظه قبلش ذخیره می‌شود.", "ok");
+  });
+}
+async function restart(){
+  await guard(async () => {
+    say("ری‌استارت…");
+    await dispatchPower("on");
+    const before = await api(`/repos/${REPO}/actions/workflows/live.yml/runs?per_page=10`);
+    const old = ((before.body && before.body.workflow_runs) || [])
+      .filter(r => r.status === "in_progress" || r.status === "queued");
+    await dispatchLive();
+    for (const r of old){
+      try{
+        await api(`/repos/${REPO}/actions/runs/${r.id}/cancel`, { method: "POST" });
+      }catch(_){}
+    }
+    paint("wait");
+    say("ری‌استارت شد؛ نسخه‌ی تازه بالا می‌آید.", "ok");
+  });
+}
+
+/* ------------------------------------------------------------------- lock */
+function lock_now(show){
+  lock.classList.toggle("hide", !show);
+  if (show){ $("pass").value = ""; setTimeout(() => $("pass").focus(), 250); }
+}
+
+async function unlock(){
+  const value = $("pass").value;
+  const hash = await sha256(value);
+  if (hash !== PASS_HASH){
+    lock.classList.add("shake");
+    $("lockHint").textContent = "رمز درست نیست.";
+    setTimeout(() => lock.classList.remove("shake"), 420);
+    return;
+  }
+  $("lockHint").textContent = "";
+  localStorage.setItem(LS_UNLOCK, "1");
+  if (!token){
+    $("tokenBox").style.display = "block";
+    $("lockHint").textContent = "رمز درست است. توکن را هم بگذار.";
+    return;
+  }
+  lock_now(false);
+  refresh();
+}
+
+function saveToken(){
+  const value = $("token").value.trim();
+  if (!value.startsWith("github_pat_") && !value.startsWith("ghp_")){
+    $("lockHint").textContent = "این شبیه توکن گیت‌هاب نیست.";
+    return;
+  }
+  token = value;
+  localStorage.setItem(LS_TOKEN, token);
+  $("tokenBox").style.display = "none";
+  lock_now(false);
+  refresh();
+}
+
+/* ------------------------------------------------------------------ wiring */
+orb.addEventListener("click", () => {
+  const text = $("stateText").textContent;
+  if (text.includes("روشن")) turnOff(); else turnOn();
+});
+$("btnOn").addEventListener("click", turnOn);
+$("btnOff").addEventListener("click", turnOff);
+$("btnRestart").addEventListener("click", restart);
+$("btnUnlock").addEventListener("click", unlock);
+$("btnToken").addEventListener("click", saveToken);
+$("pass").addEventListener("keydown", (e) => { if (e.key === "Enter") unlock(); });
+$("token").addEventListener("keydown", (e) => { if (e.key === "Enter") saveToken(); });
+$("btnOut").addEventListener("click", () => {
+  localStorage.removeItem(LS_UNLOCK);
+  lock_now(true);
+});
+document.addEventListener("pointermove", (e) => {
+  const b = e.target.closest("button.act");
+  if (!b) return;
+  const r = b.getBoundingClientRect();
+  b.style.setProperty("--x", (e.clientX - r.left) + "px");
+  b.style.setProperty("--y", (e.clientY - r.top) + "px");
+});
+
+/* boot */
+if (localStorage.getItem(LS_UNLOCK) === "1" && token){
+  lock_now(false);
+  refresh();
+} else {
+  lock_now(true);
+}
+setInterval(() => { if (!lock.classList.contains("hide")) return; refresh(); }, 30000);
+</script>
+</body>
+</html>
