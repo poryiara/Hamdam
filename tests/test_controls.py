@@ -18,6 +18,9 @@ class FakeDB:
     async def recent_owner_chats(self, since: float, limit: int = 8):
         return [row for row in self.owner_chats if row["t"] >= since][:limit]
 
+    async def recent_profiles(self, limit: int = 12):
+        return list(self.profiles.values())[:limit]
+
     async def profiles_by_mode(self, mode: str, limit: int = 20):
         return [p for p in self.profiles.values() if p.get("mode") == mode][:limit]
 

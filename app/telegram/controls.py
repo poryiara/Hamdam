@@ -151,6 +151,14 @@ async def canned_reply(db: Any, chat_id: int) -> str:
 async def contacts_context(app: Any) -> str:
     """A compact picture of the owner's contacts for the saved-chat prompt."""
     lines: list[str] = []
+    recent = await app.db.recent_profiles(6)
+    if recent:
+        names = "، ".join(
+            f"{row.get('title') or row.get('username') or row.get('chat_id')}"
+            f" ({int(row.get('msg_count') or 0)} پیام)"
+            for row in recent
+        )
+        lines.append(f"مخاطبین اخیر پوریا: {names}")
     present = await app.db.recent_owner_chats(time.time() - 45 * 60)
     if present:
         names = "، ".join(
@@ -178,11 +186,16 @@ async def contacts_context(app: Any) -> str:
     if fixed:
         lines.append("جواب ثابت برای این‌ها گذاشته‌ای:\n" + "\n".join(fixed[:8]))
     if not lines:
-        return ""
+        return (
+            "\nوضعیت مخاطبین: هنوز هیچ تماس ثبت‌شده یا ساکت‌شده‌ای نیست. "
+            "اگر پرسید با کی حرف زده، با ابزار list_contacts چک کن؛ "
+            "هرگز نگو به چت‌های دیگرش دسترسی نداری."
+        )
     return (
         "\nوضعیت مخاطبین (خودکار، لازم نیست از او بپرسی):\n"
         + "\n".join(lines)
         + "\nمی‌توانی با جمله‌ی عادی این‌ها را عوض کنی: «با مامان حرف نزن»، "
         "«از این به بعد جواب مامان رو خودت بده»، "
         "«اگه مامان پیام داد بگو پوریا درگیره، بعدا جواب می‌ده»، «الان با کی حرف می‌زنم؟»"
+        " برای دیدن جزئیات بیشتر از ابزار list_contacts و read_contact استفاده کن."
     )

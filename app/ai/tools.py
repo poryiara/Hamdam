@@ -4,6 +4,7 @@ from __future__ import annotations
 import html as html_lib
 import logging
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -13,7 +14,7 @@ import httpx
 
 from ..config import Settings
 from ..db import Database
-from ..utils import now_str, parse_when, tzinfo
+from ..utils import fmt_duration, now_str, parse_when, tzinfo
 
 log = logging.getLogger(__name__)
 
@@ -73,6 +74,64 @@ class Toolbox:
                     ["url"],
                 )
             )
+        if self.ctx.kind == "saved":
+            tools.append(
+                _fn(
+                    "list_contacts",
+                    "فهرست مخاطبین پوریا با آخرین فعالیت، تعداد پیام و وضعیت جواب‌دادن. "
+                    "برای سوال‌هایی مثل «الان با کی حرف زدم؟» یا «چند نفر ساکت‌اند؟».",
+                    {
+                        "limit": {
+                            "type": "integer",
+                            "description": "چند نفر (۱ تا ۲۰)",
+                            "minimum": 1,
+                            "maximum": 20,
+                        }
+                    },
+                )
+            )
+            tools.append(
+                _fn(
+                    "read_contact",
+                    "آخرین پیام‌های رد و بدل‌شده با یک مخاطب را می‌خواند. با نام یا بخشی از نام.",
+                    {
+                        "name": {"type": "string", "description": "نام مخاطب"},
+                        "limit": {
+                            "type": "integer",
+                            "description": "تعداد پیام (۱ تا ۳۰)",
+                            "minimum": 1,
+                            "maximum": 30,
+                        },
+                    },
+                    ["name"],
+                )
+            )
+            tools.append(
+                _fn(
+                    "control_contact",
+                    "وضعیت جواب‌دادن به یک مخاطب را عوض می‌کند: ساکت، خودکار، یا جواب ثابت.",
+                    {
+                        "name": {"type": "string", "description": "نام مخاطب"},
+                        "mode": {
+                            "type": "string",
+                            "enum": ["off", "auto", "canned", "clear"],
+                            "description": "off=ساکت، auto=خودکار، canned=جواب ثابت، clear=پاک‌کردن جواب ثابت",
+                        },
+                        "text": {
+                            "type": "string",
+                            "description": "متن جواب ثابت؛ فقط برای mode=canned",
+                        },
+                    },
+                    ["name", "mode"],
+                )
+            )
+            tools.append(
+                _fn(
+                    "active_owner_chats",
+                    "چت‌هایی که خود پوریا در ۴۵ دقیقه‌ی اخیر در آن‌ها پیام داده و ربات باید ساکت بماند.",
+                    {},
+                )
+            )
         if self.ctx.cfg.allow_memory_tools:
             tools.append(
                 _fn(
@@ -108,6 +167,10 @@ class Toolbox:
             "fetch_url": self._fetch_url,
             "remember": self._remember,
             "search_memory": self._search_memory,
+            "list_contacts": self._list_contacts,
+            "read_contact": self._read_contact,
+            "control_contact": self._control_contact,
+            "active_owner_chats": self._active_owner_chats,
         }
         handler = handlers.get(name)
         if not handler:
@@ -235,6 +298,86 @@ class Toolbox:
         if not found:
             return "چیزی در حافظه پیدا نشد."
         return "\n".join(f"- {item}" for item in found)
+
+    # --------------------------------------------------------------- contacts
+    async def _list_contacts(self, args: dict[str, Any]) -> str:
+        limit = max(1, min(20, int(args.get("limit") or 10)))
+        rows = await self.ctx.db.recent_profiles(limit)
+        if not rows:
+            return "هنوز هیچ مخاطبی ثبت نشده."
+        now = time.time()
+        out: list[str] = []
+        for row in rows:
+            name = str(row.get("title") or row.get("username") or row.get("chat_id"))
+            mode = str(row.get("mode") or "")
+            label = {"off": "ساکت", "auto": "خودکار", "suggest": "پیشنهاد", "ghost": "به‌جای او"}.get(
+                mode, "پیش‌فرض"
+            )
+            canned = (await self.ctx.db.get_setting(f"autoreply:{int(row['chat_id'])}")).strip()
+            if canned:
+                label = f"جواب ثابت: {canned[:60]}"
+            last = float(row.get("last_msg") or row.get("last_seen") or 0)
+            ago = fmt_duration(now - last) if last else "—"
+            out.append(f"- {name} ({row['chat_id']}): {label}، آخرین پیام {ago} پیش")
+        return "\n".join(out)
+
+    async def _find_contact(self, name: str) -> dict[str, Any] | None:
+        rows = await self.ctx.db.find_profiles(name, limit=3)
+        return rows[0] if len(rows) == 1 else None
+
+    async def _read_contact(self, args: dict[str, Any]) -> str:
+        name = str(args.get("name") or "").strip()
+        limit = max(1, min(30, int(args.get("limit") or 12)))
+        profile = await self._find_contact(name)
+        if profile is None:
+            return f"مخاطب «{name}» را پیدا نکردم یا چند نفر شبیهش هستند؛ از list_contacts استفاده کن."
+        chat_id = int(profile["chat_id"])
+        rows = await self.ctx.db.recent_messages(chat_id, limit)
+        if not rows:
+            return "پیامی با این مخاطب ثبت نشده."
+        title = str(profile.get("title") or chat_id)
+        label = {"user": "او", "assistant": "من", "owner": "پوریا", "suggestion": "پیشنهاد"}
+        return f"آخرین پیام‌ها با {title}:\n" + "\n".join(
+            f"- {label.get(str(r['role']), r['role'])}: {str(r['text'])[:200]}"
+            for r in rows
+        )
+
+    async def _control_contact(self, args: dict[str, Any]) -> str:
+        name = str(args.get("name") or "").strip()
+        mode = str(args.get("mode") or "").strip()
+        profile = await self._find_contact(name)
+        if profile is None:
+            return f"مخاطب «{name}» را پیدا نکردم یا چند نفر شبیهش هستند."
+        chat_id = int(profile["chat_id"])
+        title = str(profile.get("title") or chat_id)
+        if mode == "off":
+            await self.ctx.db.set_profile_mode(chat_id, "off")
+            return f"{title} ساکت شد؛ جوابی نمی‌فرستم و پیام‌هایش ذخیره می‌شود."
+        if mode == "auto":
+            await self.ctx.db.set_profile_mode(chat_id, "auto")
+            return f"{title} برگشت به جواب خودکار."
+        if mode == "clear":
+            await self.ctx.db.set_setting(f"autoreply:{chat_id}", "")
+            return f"جواب ثابت {title} پاک شد."
+        if mode == "canned":
+            text = str(args.get("text") or "").strip()
+            if not text:
+                return "برای جواب ثابت، متن هم لازم است."
+            await self.ctx.db.set_setting(f"autoreply:{chat_id}", text[:1500])
+            await self.ctx.db.set_profile_mode(chat_id, "auto")
+            return f"از این به بعد هر بار {title} پیام بدهد این را می‌فرستم: {text[:200]}"
+        return "mode نامعتبر است."
+
+    async def _active_owner_chats(self, args: dict[str, Any]) -> str:
+        rows = await self.ctx.db.recent_owner_chats(time.time() - 45 * 60)
+        if not rows:
+            return "در ۴۵ دقیقه‌ی اخیر پوریا در هیچ چتی پیام نداده."
+        now = time.time()
+        return "\n".join(
+            f"- {r.get('title') or r.get('username') or r['chat_id']} — "
+            f"{fmt_duration(now - float(r['t']))} پیش"
+            for r in rows
+        )
 
 
 def _fn(

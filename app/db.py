@@ -400,6 +400,15 @@ class Database:
         )
         return [dict(r) for r in await cur.fetchall()]
 
+    async def recent_profiles(self, limit: int = 12) -> list[dict[str, Any]]:
+        """Contacts with their last activity and saved mode, newest first."""
+        cur = await self.db.execute(
+            "SELECT p.*, (SELECT MAX(m.created_at) FROM messages m WHERE m.chat_id=p.chat_id) "
+            "AS last_msg FROM profiles p ORDER BY COALESCE(last_msg, p.last_seen) DESC LIMIT ?",
+            (limit,),
+        )
+        return [dict(r) for r in await cur.fetchall()]
+
 
 async def memory_ids(db: Database, chat_id: int | None = None) -> list[tuple[int, str]]:
     rows = await db.memories(chat_id)
