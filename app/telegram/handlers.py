@@ -77,6 +77,43 @@ async def _route(app: Any, event: Any) -> None:
         await handle_group(app, event)
 
 
+# ------------------------------------------------------------- reply context
+_REPLY_QUOTE_LIMIT = 500
+
+
+async def _reply_prefix(app: Any, event: Any, chat_id: int) -> str:
+    """The message this one answers, as a short quoted line for the model.
+
+    Without it a reply looks like a brand-new message and the model has no
+    idea what "this", "that one" or "its answer" refers to.
+    """
+    message = getattr(event, "message", None)
+    if message is None or not getattr(message, "reply_to", None):
+        return ""
+    try:
+        target = await message.get_reply_message()
+    except Exception:  # noqa: BLE001
+        return ""
+    if target is None:
+        return ""
+    raw = target.message or ""
+    quoted = " ".join(raw.split()).strip()
+    if not quoted:
+        return ""
+    if len(quoted) > _REPLY_QUOTE_LIMIT:
+        quoted = quoted[:_REPLY_QUOTE_LIMIT].rstrip() + "…"
+    if getattr(target, "out", False):
+        if app.was_sent_by_me(chat_id, int(getattr(target, "id", 0) or 0), raw):
+            who = "پیام قبلی من (همدم)"
+        else:
+            who = "پیام قبلی خودت"
+    else:
+        sender = getattr(target, "sender", None)
+        name = _display_name(sender) if sender is not None else ""
+        who = f"پیام قبلی {name}" if name and name != "ناشناس" else "پیام قبلی طرف مقابل"
+    return f"[در پاسخ به {who}: «{quoted}»]\n"
+
+
 # ----------------------------------------------------------------- saved chat
 def _persona_extra(db_text: str) -> str:
     if not db_text:
@@ -109,6 +146,9 @@ async def handle_saved(app: Any, event: Any) -> None:
     full_text = "\n".join(part for part in (text, extra) if part).strip()
     if not full_text:
         return
+    quoted = await _reply_prefix(app, event, app.owner_id)
+    if quoted:
+        full_text = f"{quoted}{full_text}"
 
     await app.db.add_message(app.owner_id, "user", full_text, int(message.id))
 
@@ -210,6 +250,9 @@ async def handle_dm(app: Any, event: Any) -> None:
     if not text and not enriched:
         return
     full_text = "\n".join(part for part in (text, enriched) if part).strip()
+    quoted = await _reply_prefix(app, event, chat_id)
+    if quoted:
+        full_text = f"{quoted}{full_text}"
     await app.db.add_message(chat_id, "user", full_text, int(message.id))
 
     if mode == "off":
@@ -426,6 +469,9 @@ async def handle_group(app: Any, event: Any) -> None:
 
     enriched = await media.enrich(app, event)
     full_text = "\n".join(part for part in (text, enriched) if part).strip()
+    quoted = await _reply_prefix(app, event, chat_id)
+    if quoted:
+        full_text = f"{quoted}{full_text}"
     await app.db.add_message(chat_id, "user", full_text, int(message.id))
     await app.db.upsert_profile(chat_id, title=_display_name(chat))
 
@@ -552,6 +598,13 @@ def _display_name(entity: Any) -> str:
     if isinstance(entity, User):
         name = " ".join(part for part in [entity.first_name, entity.last_name] if part).strip()
         return name or (entity.username or str(entity.id))
+    name = " ".join(
+        part
+        for part in (getattr(entity, "first_name", ""), getattr(entity, "last_name", ""))
+        if part
+    ).strip()
+    if name:
+        return name
     if isinstance(entity, (Chat, Channel)):
         return entity.title or str(entity.id)
     return str(getattr(entity, "title", "") or getattr(entity, "id", "ناشناس"))

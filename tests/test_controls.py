@@ -255,3 +255,15 @@ def test_model_questions_are_answered_from_the_real_config():
     assert controls.parse_control("مدل رو عوض کن").action == "models"
     assert controls.parse_control("با جمینای حرف بزن") is None or \
         controls.parse_control("با جمینای حرف بزن").action != "models"
+
+
+def test_asking_which_model_is_running_never_reaches_the_model():
+    for text in (
+        "مدل اصلی چیه",
+        "الان با چه مدلی حرف می‌زنی",
+        "چه مدلی داری",
+        "کدوم مدل جواب می‌ده",
+    ):
+        control = controls.parse_control(text)
+        assert control is not None, text
+        assert control.action == "models", text

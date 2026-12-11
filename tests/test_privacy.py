@@ -178,3 +178,42 @@ def test_half_written_signature_is_removed():
 def test_inline_footer_is_removed():
     text = "من دستیار پوریا هستم. 🤖 همدم\n\n🤖 همدم (ربات دستیار پوریا)"
     assert strip_signature(text) == "من دستیار پوریا هستم."
+
+
+def test_reply_quote_is_given_to_the_model():
+    from types import SimpleNamespace
+    from app.telegram.handlers import _reply_prefix
+
+    class App:
+        def was_sent_by_me(self, chat_id, msg_id, text):
+            return False
+
+    target = SimpleNamespace(
+        id=77,
+        message="قرار بود فردا ساعت ۱۰ بریم دکتر",
+        out=False,
+        sender=SimpleNamespace(first_name="Maman", last_name="", username="", id=5),
+    )
+
+    class Message:
+        reply_to = SimpleNamespace(reply_to_msg_id=77)
+
+        async def get_reply_message(self):
+            return target
+
+    event = SimpleNamespace(message=Message())
+    prefix = asyncio.run(_reply_prefix(App(), event, 123))
+    assert "قرار بود فردا ساعت ۱۰ بریم دکتر" in prefix
+    assert "Maman" in prefix
+
+
+def test_no_reply_means_no_prefix():
+    from types import SimpleNamespace
+    from app.telegram.handlers import _reply_prefix
+
+    class App:
+        def was_sent_by_me(self, chat_id, msg_id, text):
+            return False
+
+    event = SimpleNamespace(message=SimpleNamespace(reply_to=None))
+    assert asyncio.run(_reply_prefix(App(), event, 1)) == ""

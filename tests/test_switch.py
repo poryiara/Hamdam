@@ -39,6 +39,9 @@ class FakeDB:
     async def get_setting(self, key: str):
         return self.values.get(key)
 
+    async def find_profiles(self, query: str, limit: int = 8):
+        return [{"title": "Maman"}] if "مامان" in query else []
+
 
 class FakeApp:
     def __init__(self) -> None:
@@ -126,3 +129,35 @@ def test_router_forced_label():
     assert router.forced_label == "gemini-3.5-flash"
     router.set_forced("nonsense")
     assert router.forced == ""
+
+
+def test_plain_primary_model_phrase_switches_and_names_the_real_model():
+    app = _app()
+    used = asyncio.run(commands.maybe_switch_provider(app, "ببر به مدل اصلی"))
+    assert used is True
+    assert app.llm.forced == "primary"
+    assert "GPT-4o" not in app.sent[-1]
+
+
+def test_auto_without_the_word_model_is_understood():
+    app = _app()
+    app.llm.forced = "second"
+    used = asyncio.run(commands.maybe_switch_provider(app, "حالا ببر رو خودکار"))
+    assert used is True
+    assert app.llm.forced == ""
+
+
+def test_a_contact_name_keeps_auto_for_the_contact():
+    app = _app()
+    used = asyncio.run(commands.maybe_switch_provider(app, "مامان رو خودکار کن"))
+    assert used is False
+
+
+def test_confirmation_question_after_a_switch_reports_real_state():
+    app = _app()
+    asyncio.run(commands.maybe_switch_provider(app, "ببر به مدل اصلی"))
+    app.sent.clear()
+    used = asyncio.run(commands.maybe_switch_provider(app, "مطمعنی؟"))
+    assert used is True
+    assert "GPT-4o" not in app.sent[-1]
+    assert "qwen" in app.sent[-1] or "مدل اول" in app.sent[-1]

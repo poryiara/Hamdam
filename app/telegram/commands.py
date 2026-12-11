@@ -481,35 +481,146 @@ async def cmd_best(app: Any, event: Any, args: str) -> None:
 
 
 PROVIDER_NAMES = {
-    "second": ("جمینای", "جمنای", "جیمینای", "gemini"),
+    "second": ("جمینای", "جمنای", "جیمینای", "gemini", "گوگل"),
     "primary": ("گراک", "گروک", "قروک", "groq", "qwen", "کوئن"),
 }
+
+PRIMARY_MODEL_RE = re.compile(
+    r"مدل\s*(?:اصلی|اول|پیش\s*فرض|معمولی|همیشگی|قبلی)"
+    r"|(?:اصلی|اول)\s*(?:رو|را)?\s*(?:ببر|برگردون|برگردان|بذار|بزار)"
+    r"|برگرد(?:ش)?\s*(?:رو|به)\s*(?:مدل\s*)?(?:اصلی|اول)"
+)
+AUTO_MODEL_RE = re.compile(r"خودکار")
+MODEL_FIELD_RE = re.compile(r"مدل|مغز|مسیر|جواب\s*ها|پاسخ\s*ها")
+CONTACT_FIELD_RE = re.compile(r"مخاطب|چت|گفتگو|پروفایل|مکالمه")
+CONFIRM_RE = re.compile(
+    r"^\s*(?:خب\s+)?(?:مطمئنی|مطمعنی|مطمینی|مطمئن(?:ی|ید)|"
+    r"واقعا|جدی|آره|درسته|درست(?:ه|ـه))\s*[؟?!.…]*\s*$"
+)
+SWITCH_VERBS = (
+    "صحبت", "حرف", "جواب", "برو", "ببر", "ببرش", "سوئیچ", "سوییچ", "عوض",
+    "استفاده", "باش", "برگرد", "برگردون", "بذار", "بزار", "کن",
+)
+_DB_KEEP = object()
+
+
+def _model_names(app: Any) -> tuple[str, str]:
+    primary = getattr(app.llm, "primary", None) or app.llm
+    second = getattr(app.llm, "secondary", None)
+    first_name = getattr(primary, "model", "") or ""
+    second_name = getattr(second, "model", "") if second is not None else ""
+    return first_name or "مدل اول", second_name or ""
+
+
+def _provider_state_text(app: Any) -> str:
+    first_name, second_name = _model_names(app)
+    forced = getattr(app.llm, "forced", "") or ""
+    if forced == "second" and second_name:
+        now = f"**{second_name}** (جمینای)"
+    elif forced == "primary":
+        now = f"**{first_name}** (گراک)"
+    elif second_name:
+        now = f"خودکار — ساده با **{first_name}**، سنگین با **{second_name}**"
+    else:
+        now = f"**{first_name}**"
+    return (
+        f"الان روی {now} هستم.\n"
+        f"مدل‌های موجود: **{first_name}** (گراک)"
+        + (f" و **{second_name}** (جمینای)" if second_name else "")
+        + "."
+    )
+
+
+async def _remember_provider_change(app: Any) -> None:
+    await app.db.set_setting("provider_set_at", str(time.time()))
 
 
 async def _switch_provider(app: Any, name: str) -> None:
     await app.db.set_setting("forced_provider", name)
     if hasattr(app.llm, "set_forced"):
         app.llm.set_forced(name)
-    label = "جمینای" if name == "second" else "گراک"
+    await _remember_provider_change(app)
+    first_name, second_name = _model_names(app)
+    if name == "second":
+        label = f"**{second_name}** (جمینای)" if second_name else "مدل دوم (جمینای)"
+    else:
+        label = f"**{first_name}** (گراک)"
     await app.send_owner(
-        f"باشه، از این به بعد همه‌ی جواب‌ها با **{label}** ساخته می‌شوند. "
+        f"باشه، از این به بعد همه‌ی جواب‌ها با {label} ساخته می‌شوند. "
         "برای برگشت به حالت خودکار بگو «مدل رو خودکار کن»."
     )
 
 
+async def _switch_auto(app: Any) -> None:
+    await app.db.set_setting("forced_provider", "")
+    if hasattr(app.llm, "set_forced"):
+        app.llm.set_forced("")
+    await _remember_provider_change(app)
+    first_name, second_name = _model_names(app)
+    if second_name:
+        body = (
+            f"حالت خودکار شد: پیام‌های ساده با **{first_name}** (گراک) و "
+            f"پیام‌های سنگین با **{second_name}** (جمینای)."
+        )
+    else:
+        body = f"حالت خودکار شد؛ همه‌ی پیام‌ها با **{first_name}**."
+    await app.send_owner(body)
+
+
+async def _mentions_contact(app: Any, text: str) -> bool:
+    words = [
+        word
+        for word in re.findall(r"[\w\u0600-\u06FF♥️]+", text)
+        if len(word) > 2
+    ]
+    for word in words[:10]:
+        try:
+            if await app.db.find_profiles(word, limit=1):
+                return True
+        except Exception:  # noqa: BLE001
+            return False
+    return False
+
+
+async def _recent_provider_change(app: Any, window: float = 900) -> bool:
+    raw = (await app.db.get_setting("provider_set_at") or "").strip()
+    try:
+        return bool(raw) and time.time() - float(raw) < window
+    except ValueError:
+        return False
+
+
 async def maybe_switch_provider(app: Any, text: str) -> bool:
-    """Understand «با جمینای حرف بزنم» / «پیش‌فرض روی گراک» in plain chat."""
+    """Understand plain-language model switching, without asking the model.
+
+    Everything here is deterministic: the confirmation names the real model,
+    so the chat model can never invent "GPT-4o" or claim a switch that did
+    not happen.
+    """
     low = (text or "").lower().strip()
     if not low:
         return False
-    if "خودکار" in low and ("مدل" in low or "مسیر" in low):
-        await app.db.set_setting("forced_provider", "")
-        if hasattr(app.llm, "set_forced"):
-            app.llm.set_forced("")
-        await app.send_owner("حالت خودکار شد؛ هر پیام به مدل مناسب خودش می‌رود.")
+
+    if CONFIRM_RE.match(text) and await _recent_provider_change(app):
+        await app.send_owner(_provider_state_text(app))
         return True
 
-    verbs = ("صحبت", "حرف", "جواب", "برو", "ببر", "سوئیچ", "سوییچ", "عوض", "استفاده", "باش")
+    wants_auto = bool(AUTO_MODEL_RE.search(text)) and not CONTACT_FIELD_RE.search(text)
+    if wants_auto:
+        has_model_word = bool(MODEL_FIELD_RE.search(text))
+        has_verb = any(verb in low for verb in SWITCH_VERBS)
+        if has_model_word or (has_verb and not await _mentions_contact(app, text)):
+            await _switch_auto(app)
+            return True
+
+    if PRIMARY_MODEL_RE.search(text):
+        asking = is_question(low) and not any(
+            verb in low for verb in ("ببر", "برو", "برگرد", "برگردون", "بذار", "بزار", "کن")
+        )
+        if not asking:
+            await _switch_provider(app, "primary")
+            return True
+
     for name, words in PROVIDER_NAMES.items():
         for word in words:
             if word not in low:
@@ -522,9 +633,9 @@ async def maybe_switch_provider(app: Any, text: str) -> bool:
                 or f"به {word}" in low
                 or f"از {word}" in low
             )
-            if not explicit:
+            if not explicit and "مدل" not in low:
                 continue
-            if not any(verb in low for verb in verbs):
+            if not any(verb in low for verb in SWITCH_VERBS):
                 continue
             if is_question(low) and "می‌خوام" not in low and "میخوام" not in low:
                 # «جمینای بهتره یا گراک؟» is chat, not a setting change
