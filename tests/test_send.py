@@ -165,3 +165,28 @@ def test_send_claims_are_detected_so_they_can_be_rewritten():
     assert _false_send_claim("پیام تبریک رو به Maman فرستادم.")
     assert _false_send_claim("الان می‌فرستم.")
     assert not _false_send_claim("سلام، حالت چطوره؟")
+
+
+def test_talk_to_contact_really_sends_instead_of_changing_a_setting(tmp_path):
+    cfg = make_cfg(tmp_path)
+    sender = Sender()
+
+    async def scenario() -> App:
+        db = Database(cfg.db_file)
+        await db.open()
+        await db.upsert_profile(200, title="Maman", )
+        await db.add_message(200, "user", "سلام خوبی؟")
+        app = App(db, cfg, sender, draft="سلام مامان جان، خوبم. تو چطوری؟")
+        used = await commands.maybe_send_message(app, object(), "با مامان صحبت بکن")
+        assert used is True
+        app.pause = await db.get_setting("no_pause:200")
+        app.focus = await db.get_setting("focus_chat")
+        await db.close()
+        return app
+
+    app = asyncio.run(scenario())
+    assert sender.sent and sender.sent[0][0] == 200
+    assert "مامان جان" in sender.sent[0][1]
+    assert "فرستاده شد" in app.replies[-1]
+    assert app.pause == "1"   # the bot must not stay quiet in her chat anymore
+    assert app.focus == "200"

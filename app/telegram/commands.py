@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ..ai.persona import summary_prompt
-from ..ai.tools import send_message_now, today_report
+from ..ai.tools import find_contact_loose, send_message_now, today_report
 from ..ai.triage import is_question
 from . import dev
 from ..config import Settings
@@ -727,6 +727,7 @@ _DURATION_RE = re.compile(
 SEND_INTENT_RE = re.compile(
     r"(?:^|[\s،])(?:به|برای)\s+(?P<a>[^\n«»،]{2,40}?)\s+(?:پیام|مسیج|پیامک|تک)\s*(?:بده|بفرست|بزن)"
     r"|(?:^|[\s،])(?:پیام|مسیج|پیامک)\s*(?:بده|بفرست|بزن)\s*(?:به|برای)\s+(?P<b>[^\n«»،]{2,40})"
+    r"|(?:^|[\s،])با\s+(?P<c>[^\n«»،]{2,40}?)\s+(?:صحبت|حرف)\s*(?:کن|بکن|بزن|کنید|بزنید)"
 )
 
 SEND_COMPOSE_SYSTEM = (
@@ -747,8 +748,9 @@ async def maybe_send_message(app: Any, event: Any, text: str) -> bool:
     match = SEND_INTENT_RE.search(raw)
     if not match:
         return False
-    name = (match.group("a") or match.group("b") or "").strip()
+    name = (match.group("a") or match.group("b") or match.group("c") or "").strip()
     name = re.sub(r"\s+(رو|را)$", "", name).strip()
+    talking = bool(match.group("c"))
     rest = raw[match.end():].strip(" :،,.-–—\n\t")
 
     literal = False
@@ -761,6 +763,17 @@ async def maybe_send_message(app: Any, event: Any, text: str) -> bool:
 
     body = rest if literal else ""
     if not body:
+        context = ""
+        if talking:
+            rows = await find_contact_loose(app.db, name)
+            if len(rows) == 1:
+                recent = await app.db.recent_messages(int(rows[0]["chat_id"]), 4)
+                said = [
+                    f"{'او' if row['role'] == 'user' else 'من'}: {row['text'][:220]}"
+                    for row in recent
+                ]
+                if said:
+                    context = "چند پیام آخر همین گفتگو:\n" + "\n".join(said) + "\n\n"
         try:
             body = (
                 await app.llm.complete(
@@ -768,7 +781,10 @@ async def maybe_send_message(app: Any, event: Any, text: str) -> bool:
                         {"role": "system", "content": SEND_COMPOSE_SYSTEM},
                         {
                             "role": "user",
-                            "content": f"مخاطب: {name}\nدستور پوریا: {rest or raw}\n\nمتن پیام:",
+                            "content": (
+                                f"مخاطب: {name}\n{context}"
+                                f"دستور پوریا: {rest or raw}\n\nمتن پیام:"
+                            ),
                         },
                     ],
                     temperature=0.7,
@@ -786,6 +802,10 @@ async def maybe_send_message(app: Any, event: Any, text: str) -> bool:
 
     ok, message = await send_message_now(app.db, app.send, name, body)
     if ok:
+        rows = await find_contact_loose(app.db, name)
+        if len(rows) == 1:
+            # the chat is the one he cares about right now
+            await app.db.set_setting("focus_chat", str(int(rows[0]["chat_id"])))
         quoted = "\n".join(f"> {line}" for line in body.splitlines())
         await app.reply(event, f"{message}\n\n{quoted}")
     else:

@@ -157,6 +157,8 @@ async def send_message_now(
         log.warning("send to %s failed: %s", title, exc)
         return False, f"فرستادن به **{title}** خطا داد: {exc}"
     await db.add_message(int(row["chat_id"]), "assistant", body)
+    # a real send means the owner wants this chat handled, so drop the pause
+    await db.set_setting(f"no_pause:{row['chat_id']}", "1")
     return True, f"پیام واقعاً به **{title}** فرستاده شد."
 
 
