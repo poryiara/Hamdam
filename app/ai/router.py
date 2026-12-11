@@ -6,12 +6,13 @@ one fails before it streamed anything. Total cost of a normal reply: 1 request.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Any, Awaitable, Callable
 
 from ..config import Settings
-from .llm import LLM, LLMError, LLMResult, TokenCallback
+from .llm import LLM, LLMError, LLMResult, TokenCallback, flatten_tool_history
 
 log = logging.getLogger(__name__)
 
@@ -175,6 +176,16 @@ class RouterLLM:
         )
 
     # ------------------------------------------------------------------- chat
+    async def _last_resort(
+        self, first: Any, messages: list[dict[str, Any]], error: Exception, **options: Any
+    ) -> Any:
+        """Both providers are rate limited; wait out the minute and try once more."""
+        if "429" not in str(error):
+            raise error
+        log.warning("both providers limited; waiting 8s before one last try")
+        await asyncio.sleep(8)
+        return await first.chat(messages, **options)
+
     async def chat(
         self,
         messages: list[dict[str, Any]],
@@ -210,12 +221,29 @@ class RouterLLM:
                 )
             except Exception as exc:  # noqa: BLE001 - keep the bot alive
                 log.warning("forced provider failed (%s); using backup", exc)
-                return await backup.chat(messages, on_token=on_token, **options)
+                return await backup.chat(
+                    flatten_tool_history(messages), on_token=on_token, **options
+                )
 
         if not smart or not self.enabled or model is not None:
-            return await self.primary.chat(
-                messages, model=model, on_token=on_token, **options
-            )
+            if model is not None:
+                return await self.primary.chat(
+                    messages, model=model, on_token=on_token, **options
+                )
+            try:
+                return await self.primary.chat(messages, on_token=on_token, **options)
+            except Exception as exc:  # noqa: BLE001 - keep the chat alive
+                if self.secondary is None or on_token is not None:
+                    raise
+                log.warning("primary failed (%s); retrying with secondary", exc)
+                try:
+                    return await self.secondary.chat(
+                        flatten_tool_history(messages), **options
+                    )
+                except Exception as again:  # noqa: BLE001
+                    return await self._last_resort(
+                        self.primary, flatten_tool_history(messages), again, **options
+                    )
 
         route, reason = choose_route(messages)
         self._last_route = (route, reason)
@@ -246,9 +274,18 @@ class RouterLLM:
             if backup is None:
                 raise
             log.warning("route %s failed (%s); retrying with backup", label, exc)
-            return await backup.chat(messages, on_token=on_token, **options)
+            try:
+                return await backup.chat(
+                    flatten_tool_history(messages), on_token=on_token, **options
+                )
+            except Exception as again:  # noqa: BLE001
+                return await self._last_resort(
+                    first, flatten_tool_history(messages), again, on_token=on_token, **options
+                )
 
         if not result.text.strip() and backup is not None and not streamed:
             log.warning("route %s returned empty (%s); retrying with backup", label, result.error)
-            return await backup.chat(messages, on_token=on_token, **options)
+            return await backup.chat(
+                flatten_tool_history(messages), on_token=on_token, **options
+            )
         return result

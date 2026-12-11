@@ -32,7 +32,32 @@ BAD_REFERRAL = (
     "به او می‌گم",
     "به ایشون می‌گم",
     "تکالیف رو بهش",
+    "خودت جواب",
+    "خودت بده",
+    "خودت پیگیری",
+    "به خودش بگو",
+    "باید جوابشو خودت",
 )
+
+
+import re
+
+SIGNATURE_MARK = "همدم (ربات دستیار پوریا)"
+
+
+_BARE_NAME_RE = re.compile(r"^[\s\u200f🤖]*همدم[.!،]?\s*$")
+
+
+def strip_signature(text: str) -> str:
+    """Drop every line that is just the bot's footer, keeping the rest."""
+    kept = [
+        line
+        for line in (text or "").splitlines()
+        if SIGNATURE_MARK not in line
+        and "ساخته‌شده توسط پوریا" not in line
+        and not _BARE_NAME_RE.match(line)
+    ]
+    return "\n".join(kept).strip()
 
 
 def scrub_referral(text: str) -> str:

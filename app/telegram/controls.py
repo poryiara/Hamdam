@@ -98,6 +98,15 @@ PRIVATE_RE = re.compile(
     r"\u062a\u063a\u06cc\u06cc\u0631\s*(?:\u0628\u062f\u0647|\u0628\u062f\u06cc|\u06a9\u0646|\u0628\u062f\u0647\u06cc))"
 )
 
+WHY_RE = re.compile(
+    r"چرا\s+(?:به\s+|با\s+)?(?P<name>[^\s،؟?!]+(?:\s+[^\s،؟?!]+)?)?\s*"
+    r"(?:جواب|پاسخ|پیام)\s*(?:ندادی|نداد|نمی\s*دهی|نمی\s*دی|نرفته|نرفت)"
+)
+SOURCE_RE = re.compile(r"(?:سورس|\u06a9\u062f\s*(?:\u0631\u0628\u0627\u062a|\u0634|\u062a)?\s*"
+                       r"(?:\u0631\u0648|\u0631\u0627)?\s*(?:\u0628\u0641\u0631\u0633\u062a|\u0646\u0634\u0648\u0646|\u0628\u0628\u06cc\u0646))")
+LOGS_RE = re.compile(r"\u0644\u0627\u06af|\blog\b")
+CONNECTION_WORDS = ("در ارتباطی", "در ارتباط هستی", "وصل هستی", "داره حرف می‌زنه", "دارد حرف می‌زند")
+
 PRIVATE_REFUSAL = (
     "این موضوع خصوصی صاحب حسابه و اجازه ندارم درباره‌اش حرف بزنم. "
     "اگر پیامی برای پوریا داری، بفرست تا جوابش را برات بیاورم."
@@ -122,6 +131,18 @@ def parse_control(raw: str) -> Control | None:
     if not text or text.startswith("/"):
         return None
     low = text.lower()
+    if "اوپن کد" in low or "open code" in low or "بسپار" in text:
+        # «این را برای اوپن کد بفرست» یک درخواست تغییر است، نه دیدن سورس
+        return None
+    match = WHY_RE.search(text)
+    if match:
+        return Control("why", (match.group("name") or "").strip())
+    if SOURCE_RE.search(low):
+        return Control("source")
+    if LOGS_RE.search(low):
+        return Control("logs")
+    if any(word in low for word in CONNECTION_WORDS):
+        return Control("connection")
     if any(word in low for word in RESUME_WORDS) and any(
         word in low for word in RESUME_ACTIONS
     ):
@@ -196,6 +217,14 @@ async def apply_control(app: Any, event: Any, raw: str) -> bool:
         return await resume_contact(app, event)
     if control.action == "activate":
         return await activate_contact(app, event)
+    if control.action == "why":
+        return await explain_silence(app, event, control.name)
+    if control.action == "source":
+        return await show_source(app, event)
+    if control.action == "logs":
+        return await show_logs(app, event)
+    if control.action == "connection":
+        return await explain_connection(app, event)
 
     rows = await _resolve(app, control.name)
     if not rows and any(word in control.name.lower() for word in MODEL_WORDS):
@@ -292,11 +321,16 @@ async def _recap(app: Any, event: Any, name: str) -> bool:
         return True
     cfg = getattr(app, "cfg", None)
     tz_name = getattr(cfg, "timezone", "") or "Asia/Tehran"
-    lines = [
-        f"{_clock(float(row['created_at']), tz_name)} {ROLE_LABEL.get(str(row['role']), row['role'])}: "
-        f"{str(row['text']).strip()[:300]}"
-        for row in rows
-    ]
+    from ..utils import strip_signature
+    lines: list[str] = []
+    for row in rows:
+        body = strip_signature(str(row["text"])).strip()
+        if not body:
+            continue
+        lines.append(
+            f"{_clock(float(row['created_at']), tz_name)} "
+            f"{ROLE_LABEL.get(str(row['role']), row['role'])}: {body[:300]}"
+        )
     await app.reply(
         event,
         f"آخرین پیام‌ها با **{title}**:\n" + "\n".join(lines),
@@ -323,6 +357,70 @@ async def _pick_contact(app: Any, name: str) -> tuple[dict[str, Any] | None, str
     if recent:
         return recent[0], ""
     return None, "هنوز مخاطبی ثبت نشده."
+
+
+async def explain_connection(app: Any, event: Any) -> bool:
+    """He asks whether the bot is really talking to someone. Answer with facts."""
+    await app.reply(
+        event,
+        "نه، من با هیچ‌کس «در ارتباط» نیستم. من پیام‌های دایرکت‌هایت را می‌بینم و "
+        "برایشان جواب می‌نویسم؛ نه تماس زنده‌ای دارم و نه می‌توانم الان کسی را "
+        "پیدا کنم. اگر جوابی رفته باشد، در همین چت کپی‌اش را برایت فرستاده‌ام.",
+    )
+    return True
+
+
+async def show_source(app: Any, event: Any) -> bool:
+    repo = getattr(app.cfg, "gh_repo", "") or "poryiara/hamdam"
+    await app.reply(
+        event,
+        f"کد ربات روی گیت‌هاب است: `{repo}`. هر تغییری می‌خواهی، همان را فارسی بگو؛ "
+        "یا خودم انجام می‌دهم یا برای برنامه‌نویس می‌فرستم. برای دیدن لاگ زنده بگو «لاگ».",
+    )
+    return True
+
+
+async def show_logs(app: Any, event: Any) -> bool:
+    from . import dev
+
+    await dev.cmd_logs(app, event, "30")
+    return True
+
+
+async def explain_silence(app: Any, event: Any, name: str = "") -> bool:
+    """Real reason for a silent chat: muted, paused, limit, or nothing pending."""
+    profile, error = await _pick_contact(app, name)
+    if profile is None:
+        await app.reply(event, error)
+        return True
+    chat_id = int(profile["chat_id"])
+    title = str(profile.get("title") or profile.get("username") or chat_id)
+    mode = str(profile.get("mode") or "") or "پیش‌فرض"
+    lines = [f"وضعیت **{title}**:"]
+    lines.append(f"- حالت: {mode}")
+    lines.append(
+        "- پاز صاحب حساب: "
+        + ("برداشته شده" if (await app.db.get_setting(f"no_pause:{chat_id}")) == "1" else "فعال")
+    )
+    rows = await app.db.recent_messages(chat_id, 20)
+    pending = False
+    last_user_id = 0
+    for row in rows:
+        if str(row.get("role")) == "user":
+            last_user_id = int(row.get("id") or 0)
+    for row in rows:
+        if str(row.get("role")) == "assistant" and int(row.get("id") or 0) > last_user_id:
+            pending = True
+    lines.append("- آخرین پیام او: " + ("بی‌جواب مانده" if pending else "جواب داده شده یا چیزی نیست"))
+    muted = mode == "off"
+    if muted:
+        lines.append("دلیل سکوت: خودت ساکتش کرده‌ای. بگو «نه دیگه ساکت نباش» تا آزاد شود.")
+    elif pending:
+        lines.append("دلیل سکوت: پاز یا محدودیت نرخ. بگو «جوابش رو بده» تا همین حالا جواب برود.")
+    else:
+        lines.append("دلیلی برای سکوت نیست؛ پیام تازه‌ای نرسیده.")
+    await app.reply(event, "\n".join(lines))
+    return True
 
 
 async def activate_contact(app: Any, event: Any) -> bool:

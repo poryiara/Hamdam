@@ -2,7 +2,14 @@ from __future__ import annotations
 
 import asyncio
 
-from app.ai.llm import LLM, ToolCall, _build_calls, _content_to_text, _parse_tool_calls
+from app.ai.llm import (
+    LLM,
+    ToolCall,
+    _build_calls,
+    _content_to_text,
+    _parse_tool_calls,
+    flatten_tool_history,
+)
 from app.ai.memory import MemoryService
 from app.config import Settings
 from app.db import Database
@@ -142,3 +149,28 @@ def test_dm_history_drops_the_old_referral_phrasing(tmp_path):
         await db.close()
 
     asyncio.run(scenario())
+
+
+def test_tool_history_is_flattened_for_failover():
+    messages = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": "سلام"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "1",
+                    "type": "function",
+                    "function": {"name": "read_contact", "arguments": '{"name":"مامان"}'},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "1", "content": "پیام مامان: سلام"},
+        {"role": "assistant", "content": "جواب دادم"},
+    ]
+    flat = flatten_tool_history(messages)
+    assert all("tool_calls" not in row for row in flat)
+    joined = " ".join(str(row["content"]) for row in flat)
+    assert "read_contact" in joined
+    assert "پیام مامان" in joined

@@ -29,6 +29,35 @@ FREE_PREFERENCES = (
 )
 
 
+def flatten_tool_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Turn tool calls and tool output into plain text.
+
+    Some providers (Gemini) reject a replayed tool-call history that was created
+    by another provider, so a failover must carry the facts, not the raw parts.
+    """
+    out: list[dict[str, Any]] = []
+    for row in messages:
+        role = row.get("role")
+        if role == "assistant" and row.get("tool_calls"):
+            calls = []
+            for call in row["tool_calls"]:
+                fn = (call or {}).get("function") or {}
+                calls.append(f"{fn.get('name', '?')}({fn.get('arguments', '')})")
+            note = " ، ".join(calls)
+            body = (row.get("content") or "").strip()
+            text = f"{body}\n[ابزار: {note}]".strip()
+            out.append({"role": "assistant", "content": text})
+            continue
+        if role == "tool":
+            out.append(
+                {"role": "user", "content": f"[نتیجه ابزار] {str(row.get('content') or '')[:3000]}"}
+            )
+            continue
+        clean = {k: v for k, v in row.items() if k not in {"tool_calls", "tool_call_id", "name"}}
+        out.append(clean)
+    return out
+
+
 class LLMError(RuntimeError):
     pass
 
@@ -300,6 +329,11 @@ class LLM:
                     break
                 except _Retryable as exc:
                     last_error = str(exc)
+                    if "HTTP 429" in str(exc):
+                        # a rate limit will not clear in two seconds; let the
+                        # router switch provider instead of stalling the chat
+                        log.warning("rate limited on %s; failing over", resolved)
+                        raise LLMError(last_error) from exc
                     log.warning("retry %s/%s for %s: %s", attempt + 1, 3, resolved, exc)
                     await asyncio.sleep(1.2 * (attempt + 1))
                 except httpx.HTTPError as exc:

@@ -13,7 +13,7 @@ from .persona import style_prompt, summary_prompt
 
 log = logging.getLogger(__name__)
 
-MAX_CONTEXT_CHARS = 16000
+MAX_CONTEXT_CHARS = 7000
 
 
 class MemoryService:

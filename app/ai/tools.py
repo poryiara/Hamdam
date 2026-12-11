@@ -156,6 +156,20 @@ class Toolbox:
                     ["query"],
                 )
             )
+            tools.append(
+                _fn(
+                    "forget_memory",
+                    "حافظه‌ها را پاک می‌کند: همه، فقط حقیقت‌های صاحب حساب، یا فقط خاطرات این چت. "
+                    "برای «حافظه‌ات را خالی کن» یا «فلان چیز را فراموش کن».",
+                    {
+                        "scope": {
+                            "type": "string",
+                            "enum": ["all", "owner", "this_chat"],
+                            "description": "all = همه حافظه‌ها، owner = حقیقت‌های صاحب حساب، this_chat = خاطرات این چت",
+                        }
+                    },
+                )
+            )
         return tools
 
     # ---------------------------------------------------------------- dispatch
@@ -167,6 +181,7 @@ class Toolbox:
             "fetch_url": self._fetch_url,
             "remember": self._remember,
             "search_memory": self._search_memory,
+            "forget_memory": self._forget_memory,
             "list_contacts": self._list_contacts,
             "read_contact": self._read_contact,
             "control_contact": self._control_contact,
@@ -298,6 +313,19 @@ class Toolbox:
         if not found:
             return "چیزی در حافظه پیدا نشد."
         return "\n".join(f"- {item}" for item in found)
+
+    async def _forget_memory(self, args: dict[str, Any]) -> str:
+        scope = str(args.get("scope") or "this_chat")
+        if scope == "owner":
+            rows = await self.ctx.db.memories(None, limit=5000)
+            count = 0
+            for row in rows:
+                if await self.ctx.db.delete_memory(int(row["id"])):
+                    count += 1
+            return f"{count} حافظه درباره صاحب حساب پاک شد."
+        chat_id = None if scope == "all" else self.ctx.chat_id
+        count = await self.ctx.db.clear_memories(chat_id)
+        return f"{count} حافظه پاک شد." if count else "چیزی برای پاک‌کردن نبود."
 
     # --------------------------------------------------------------- contacts
     async def _list_contacts(self, args: dict[str, Any]) -> str:

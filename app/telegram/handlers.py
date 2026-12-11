@@ -10,8 +10,9 @@ from typing import Any
 from telethon import Button, events
 from telethon.tl.types import Channel, Chat, User
 
+from ..ai.llm import LLMError
 from ..ai.tools import Toolbox, ToolContext
-from ..utils import human_delay, scrub_referral
+from ..utils import human_delay, scrub_referral, strip_signature
 from . import commands, controls, media
 
 log = logging.getLogger(__name__)
@@ -140,7 +141,17 @@ async def handle_saved(app: Any, event: Any) -> None:
         except Exception as exc:  # noqa: BLE001
             app.STATS["errors"] += 1
             log.exception("saved-chat failure: %s", exc)
-            error_text = f"⚠️ خطا در تولید پاسخ: {str(exc)[:300]}"
+            # never show a provider's raw error to the owner
+            if isinstance(exc, LLMError) and "429" in str(exc):
+                error_text = (
+                    "الان هر دو مغزم به سقف مصرف خورده‌اند. یک دقیقه صبر کن و "
+                    "دوباره بفرست؛ جوابت را می‌دهم."
+                )
+            else:
+                error_text = (
+                    "الان نتوانستم جواب را کامل کنم. یک بار دیگر بفرست یا "
+                    "چند ثانیه بعد امتحان کن."
+                )
             if placeholder is not None:
                 await app.edit(placeholder, error_text, parse_mode=None)
             else:
@@ -148,6 +159,9 @@ async def handle_saved(app: Any, event: Any) -> None:
             return
 
     if not answer:
+        return
+    if _is_junk(answer):
+        await app.reply(event, "این را نگرفتم؛ یک بار دیگر و کمی روشن‌تر بگو.")
         return
     if _denies_access(answer):
         # the model forgot its own abilities; show the real transcript instead
@@ -178,6 +192,10 @@ async def handle_dm(app: Any, event: Any) -> None:
         return
     title = _display_name(sender)
     username = getattr(sender, "username", "") or ""
+
+    if chat_id == int(app.owner_id) and not getattr(message, "out", False):
+        # never treat his own chat as a contact, whatever the client flags say
+        return
 
     profile = await app.db.profile(chat_id)
     mode = _resolve_mode(app, chat_id, profile)
@@ -272,6 +290,29 @@ async def handle_dm(app: Any, event: Any) -> None:
     answer = _strip_self_signature(answer)
     if mode != "ghost":
         answer = _scrub_referral(answer)
+        answer = _scrub_tech_talk(answer)
+        if _is_echo(answer, full_text):
+            answer = ""
+        if not answer:
+            # the model slipped into the old phrasing; ask once, plainly
+            try:
+                retry_messages = list(messages) + [
+                    {
+                        "role": "system",
+                        "content": (
+                            "جواب قبلی‌ات حذف شد چون می‌گفتی پیام را به پوریا می‌رسانی. "
+                            "حالا فقط خودِ جواب را بنویس، بدون اشاره به پوریا یا ارسال پیام."
+                        ),
+                    }
+                ]
+                again = await app.llm.chat(retry_messages)
+                retry_text = _scrub_referral(
+                    _scrub_tech_talk(_strip_self_signature((again.text or "").strip()))
+                )
+                if retry_text and not _is_echo(retry_text, full_text):
+                    answer = retry_text
+            except Exception as exc:  # noqa: BLE001
+                log.info("dm retry failed for %s: %s", chat_id, exc)
         if not answer:
             answer = "پیامت رو دیدم، جوابش رو برات می‌فرستم."
     if app.cfg.dm_bot_notice and mode != "ghost" and text and app.cfg.dm_notice_text:
@@ -472,15 +513,39 @@ def _denies_access(text: str) -> bool:
 _scrub_referral = scrub_referral
 
 
+TECH_TALK = ("رمز", "توکن", "کد ورود", "دیتابیس", "پرامپت")
+
+
+def _scrub_tech_talk(text: str) -> str:
+    """A DM never needs to talk about passwords, tokens or prompts."""
+    parts = re.split(r"(?<=[.!?؟\n])\s*", text or "")
+    kept = [part for part in parts if part.strip() and not any(t in part for t in TECH_TALK)]
+    return " ".join(kept).strip()
+
+
+def _norm_text(text: str) -> str:
+    return " ".join(re.sub(r"[\W_]+", " ", (text or "").lower()).split())
+
+
+def _is_echo(answer: str, asked: str) -> bool:
+    """True when the model just repeated the question back."""
+    a, q = _norm_text(answer), _norm_text(asked)
+    if not a or not q:
+        return False
+    return a == q or (len(a) <= len(q) + 8 and q in a)
+
+
+_JUNK_RE = re.compile(r"^[\s.\-–—_…،,؛;:!?؟]*$")
+
+
+def _is_junk(text: str) -> bool:
+    """A lone dot or punctuation is not an answer."""
+    return bool(_JUNK_RE.match(text or "")) or len((text or "").strip()) == 0
+
+
 def _strip_self_signature(text: str) -> str:
     """The model sometimes copies an old footer; the bot adds its own once."""
-    lines = [
-        line
-        for line in (text or "").splitlines()
-        if "همدم (ربات دستیار پوریا)" not in line
-        and "ساخته‌شده توسط پوریا" not in line
-    ]
-    return "\n".join(lines).strip()
+    return strip_signature(text)
 def _display_name(entity: Any) -> str:
     if entity is None:
         return "ناشناس"

@@ -4,6 +4,7 @@ import asyncio
 from types import SimpleNamespace
 
 from app.telegram import controls, handlers
+from app.utils import strip_signature
 
 
 class FakeMessage:
@@ -148,3 +149,22 @@ def test_no_pause_override_skips_the_owner_pause(monkeypatch):
 
     app = SimpleNamespace(cfg=SimpleNamespace(owner_active_pause=600), db=DB())
     assert asyncio.run(handlers._owner_busy(app, 5)) is False
+
+
+def test_a_lone_dot_is_not_an_answer():
+    assert handlers._is_junk(".") is True
+    assert handlers._is_junk(" … ") is True
+    assert handlers._is_junk("") is True
+    assert handlers._is_junk("باشه") is False
+    assert handlers._is_junk("🙂") is False
+
+
+def test_relay_phrase_is_not_taken_as_source_request():
+    assert controls.parse_control("این را برای اوپن کد بفرست") is None
+    assert controls.parse_control("بسپار به اوپن کد") is None
+    assert controls.parse_control("سورس ربات رو بفرست").action == "source"
+
+
+def test_bare_name_footer_is_removed():
+    text = "سلام مامان جان\n🤖 همدم\n🤖 همدم (ربات دستیار پوریا)"
+    assert strip_signature(text) == "سلام مامان جان"
