@@ -712,6 +712,39 @@ async def maybe_last_person(app: Any, text: str) -> bool:
     return True
 
 
+_FA_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+
+COUNTDOWN_WORDS = ("شمارش معکوس", "شمارش‌معکوس", "تایمر", "کرنومتر", "countdown", "timer")
+
+_DURATION_RE = re.compile(
+    r"(\d{1,3})\s*(ثانیه|ثانیه‌ای|دقیقه|دقیقه‌ای|s|sec|secs|second|seconds|m|min|mins|minute|minutes)?"
+)
+
+
+async def maybe_countdown(app: Any, event: Any, text: str) -> bool:
+    """Run a live countdown for '۲۰ ثانیه شمارش معکوس بذار'.
+
+    Without this, the word «بذار» made triage treat it as a code change.
+    A question with no number («شمارش معکوس داری؟») is left to the model.
+    """
+    low = (text or "").lower().translate(_FA_DIGITS)
+    if not any(word in low for word in COUNTDOWN_WORDS):
+        return False
+    match = _DURATION_RE.search(low)
+    if not match:
+        return False
+    unit = match.group(2) or ""
+    seconds = _countdown_seconds(f"{match.group(1)}{'m' if unit in {'دقیقه', 'دقیقه‌ای', 'm', 'min', 'mins', 'minute', 'minutes'} else 's'}")
+    if not seconds:
+        return False
+    label = ""
+    named = re.search(r"برای\s+(.{1,60})", text or "")
+    if named:
+        label = re.sub(r"\s*(رو|را)?\s*(بذار|بزار|بگذار|بگذارید|بساز|بسازید)\s*$", "", named.group(1)).strip()
+    await cmd_countdown(app, event, f"{seconds}s {label}".strip())
+    return True
+
+
 async def maybe_switch_provider(app: Any, text: str) -> bool:
     """Understand plain-language model switching, without asking the model.
 

@@ -138,6 +138,9 @@ async def handle_saved(app: Any, event: Any) -> None:
     if await commands.maybe_last_person(app, text):
         return
 
+    if await commands.maybe_countdown(app, event, text):
+        return
+
     if await commands.maybe_switch_provider(app, text):
         return
 

@@ -69,3 +69,30 @@ def test_reminder_tool_refuses_countdowns():
         Toolbox(ctx).execute("set_reminder", {"text": "شمارش معکوس 30 ثانیه", "when": "in 1m"})
     )
     assert "countdown" in out
+
+
+def test_plain_language_countdown_is_not_a_code_change(monkeypatch):
+    captured: list[str] = []
+
+    async def fake_cmd(app, event, args):
+        captured.append(args)
+
+    monkeypatch.setattr(commands, "cmd_countdown", fake_cmd)
+
+    class App:
+        pass
+
+    app = App()
+    used = asyncio.run(
+        commands.maybe_countdown(app, object(), "یه ۲۰ ثانیه شمارش معکوس بذار برای چای")
+    )
+    assert used is True
+    assert captured == ["20s چای"]
+
+
+def test_countdown_question_without_number_is_left_to_the_model():
+    class App:
+        pass
+
+    used = asyncio.run(commands.maybe_countdown(App(), object(), "شمارش معکوس داری؟"))
+    assert used is False
