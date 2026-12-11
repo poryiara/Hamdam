@@ -11,6 +11,12 @@ class FakeDB:
         self.settings: dict[str, str] = {}
         self.profiles: dict[int, dict] = {}
         self.owner_chats: list[dict] = []
+        self.messages: dict[int, list[dict]] = {
+            111: [
+                {"role": "user", "text": "سلام پوریا", "created_at": 1765000000.0},
+                {"role": "assistant", "text": "سلام، خوبی؟", "created_at": 1765000060.0},
+            ]
+        }
 
     async def find_profiles(self, query: str, limit: int = 8):
         return [p for p in self.profiles.values() if query in str(p.get("title", ""))][:limit]
@@ -27,6 +33,12 @@ class FakeDB:
     async def set_profile_mode(self, chat_id: int, mode: str) -> None:
         self.profiles.setdefault(chat_id, {"chat_id": chat_id, "title": "", "mode": ""})
         self.profiles[chat_id]["mode"] = mode
+
+    async def profile(self, chat_id: int):
+        return self.profiles.get(chat_id, {})
+
+    async def recent_messages(self, chat_id: int, limit: int = 26):
+        return self.messages.get(chat_id, [])[:limit]
 
     async def set_setting(self, key: str, value: str) -> None:
         self.settings[key] = value
@@ -118,3 +130,44 @@ def test_contacts_context_mentions_muted_and_fixed():
     app.db.owner_chats = [{"chat_id": 333, "title": "سارا", "t": time.time() - 30}]
     text = asyncio.run(controls.contacts_context(app))
     assert "مامان" in text and "سارا" in text and "پوریا درگیره" in text
+
+
+def test_parse_recap_forms():
+    assert controls.parse_control("چی گفتی").action == "recap"
+    assert controls.parse_control("با مامان چی گفتی").name == "مامان"
+    assert controls.parse_control("آخرین پیام مامان چی بود").name == "مامان"
+    assert controls.parse_control("با مامان حرف نزن").action == "mute"
+
+
+def test_recap_shows_real_transcript_not_a_guess():
+    app = FakeApp()
+    asyncio.run(controls.apply_control(app, object(), "با مامان چی گفتی"))
+    body = app.replies[-1]
+    assert "سلام پوریا" in body
+    assert "سلام، خوبی؟" in body
+    assert "مامان" in body
+
+
+def test_recap_uses_focus_chat_when_no_name():
+    app = FakeApp()
+    app.db.settings["focus_chat"] = "111"
+    asyncio.run(controls.apply_control(app, object(), "چی گفتی"))
+    assert "سلام پوریا" in app.replies[-1]
+
+
+def test_presence_sets_focus():
+    app = FakeApp()
+    app.db.owner_chats = [{"chat_id": 111, "title": "مامان", "t": time.time() - 60}]
+    asyncio.run(controls.apply_control(app, object(), "الان با کی حرف می‌زنم؟"))
+    assert app.db.settings["focus_chat"] == "111"
+
+
+def test_denial_guard_catches_the_false_sentence():
+    from app.telegram.handlers import _denies_access
+
+    assert _denies_access(
+        "من فقط توی همین «پیام‌های ذخیره‌شده» با خودت حرف می‌زنم و "
+        "به چت‌های دیگه‌ات دسترسی ندارم."
+    )
+    assert _denies_access("من نمی‌تونم ببینم چت‌های دیگه‌ات رو")
+    assert not _denies_access("مامان گفت فردا بیا")

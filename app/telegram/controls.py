@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+from datetime import datetime
 from dataclasses import dataclass
 from typing import Any
 
@@ -34,6 +35,17 @@ CLEAR_REPLY = re.compile(
     r"(?:جواب|پاسخ)\s+(?:ثابت\s+)?(?P<name>.+?)\s+(?:رو|را)\s+(?:پاک|حذف)\s+کن"
 )
 PRESENCE = ("با کی حرف", "با کی صحبت", "الان با کی", "با کی در حال")
+RECAP_WITH = re.compile(
+    r"(?:با|از)\s+(?P<name>.+?)\s+(?:چی|چیا|چی‌ها)\s+"
+    r"(?:گفتی|گفت|گفتید|جواب دادی|جواب داد|نوشتی|نوشت)"
+)
+RECAP_LAST = re.compile(
+    r"(?:آخرین|آخر)\s+پیام(?:‌های)?\s+(?P<name>.+?)"
+    r"(?:\s+(?:چی|چیا|چیه|چی بود|چی هست))?\s*[؟?]?\s*$"
+)
+RECAP_BARE = re.compile(
+    r"^(?:خب\s+|پس\s+)?(?:چی|چیا)\s+(?:گفتی|گفت|جواب دادی|نوشتی)\s*[؟?]?$"
+)
 MODEL_WORDS = ("گراک", "گروک", "قروک", "جمینای", "جمنای", "جیمینای", "gemini", "groq", "مدل", "qwen", "کوئن")
 
 
@@ -51,6 +63,11 @@ def parse_control(raw: str) -> Control | None:
     low = text.lower()
     if any(phrase in low for phrase in PRESENCE):
         return Control("presence")
+    match = RECAP_WITH.search(text) or RECAP_LAST.search(text)
+    if match:
+        return Control("recap", match.group("name").strip())
+    if RECAP_BARE.match(text):
+        return Control("recap")
     match = AUTOREPLY_IF.search(text) or AUTOREPLY_SAY.search(text)
     if match:
         return Control(
@@ -84,6 +101,8 @@ async def apply_control(app: Any, event: Any, raw: str) -> bool:
         return False
     if control.action == "presence":
         rows = await app.db.recent_owner_chats(time.time() - 45 * 60)
+        if rows:
+            await app.db.set_setting("focus_chat", str(rows[0]["chat_id"]))
         if not rows:
             await app.reply(event, "در ۴۵ دقیقه‌ی اخیر خودت در هیچ چتی پیام ندادی؛ پس همه‌جا من جواب می‌دهم.")
             return True
@@ -96,6 +115,9 @@ async def apply_control(app: Any, event: Any, raw: str) -> bool:
             "در این چت‌ها خودت حاضر بوده‌ای و من ساکت می‌مانم:\n" + "\n".join(lines),
         )
         return True
+
+    if control.action == "recap":
+        return await _recap(app, event, control.name)
 
     rows = await _resolve(app, control.name)
     if not rows and any(word in control.name.lower() for word in MODEL_WORDS):
@@ -141,6 +163,66 @@ async def apply_control(app: Any, event: Any, raw: str) -> bool:
         )
         return True
     return False
+
+
+def _clock(stamp: float) -> str:
+    return datetime.fromtimestamp(stamp).strftime("%H:%M")
+
+
+ROLE_LABEL = {"user": "او", "assistant": "من", "owner": "پوریا"}
+
+
+async def _recap_target(app: Any, name: str) -> dict[str, Any] | None:
+    if name:
+        rows = await _resolve(app, name)
+        if len(rows) == 1:
+            return rows[0]
+        if len(rows) > 1:
+            return None
+        # the name may be the owner's shorthand; try a loose match
+        rows = await app.db.find_profiles(name.strip(), limit=3)
+        return rows[0] if len(rows) == 1 else None
+    focus = (await app.db.get_setting("focus_chat") or "").strip()
+    if focus.isdigit():
+        profile = await app.db.profile(int(focus))
+        if profile:
+            return profile
+    rows = await app.db.recent_owner_chats(time.time() - 24 * 3600, limit=1)
+    if rows:
+        profile = await app.db.profile(int(rows[0]["chat_id"]))
+        if profile:
+            return profile
+    recent = await app.db.recent_profiles(1)
+    return recent[0] if recent else None
+
+
+async def _recap(app: Any, event: Any, name: str) -> bool:
+    """Show the real transcript instead of letting the model guess."""
+    profile = await _recap_target(app, name)
+    if profile is None:
+        await app.reply(
+            event,
+            "با این نام چند نفر جور درمی‌آیند یا کسی را پیدا نکردم؛ "
+            "دقیق‌تر بنویس یا `/chats` را ببین.",
+        )
+        return True
+    chat_id = int(profile["chat_id"])
+    title = str(profile.get("title") or profile.get("username") or chat_id)
+    rows = await app.db.recent_messages(chat_id, 14)
+    if not rows:
+        await app.reply(event, f"با **{title}** هنوز پیامی رد و بدل نشده.")
+        return True
+    lines = [
+        f"{_clock(float(row['created_at']))} {ROLE_LABEL.get(str(row['role']), row['role'])}: "
+        f"{str(row['text']).strip()[:300]}"
+        for row in rows
+    ]
+    await app.reply(
+        event,
+        f"آخرین پیام‌ها با **{title}**:\n" + "\n".join(lines),
+    )
+    await app.db.set_setting("focus_chat", str(chat_id))
+    return True
 
 
 async def canned_reply(db: Any, chat_id: int) -> str:

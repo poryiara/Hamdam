@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from typing import Any
 
@@ -149,6 +150,17 @@ async def handle_saved(app: Any, event: Any) -> None:
 
     if not answer:
         return
+    if _denies_access(answer):
+        # the model forgot its own abilities; show the real transcript instead
+        from . import controls
+
+        if not await controls.apply_control(app, event, "چی گفتی"):
+            await app.reply(
+                event,
+                "به چت‌های خصوصی‌ات دسترسی دارم و پیام‌هایشان را می‌بینم؛ "
+                "فقط برای این یکی داده‌ای نداشتم که نشان بدهم.",
+            )
+        return
     await app.db.add_message(app.owner_id, "assistant", answer)
     app.STATS["answered"] += 1
     asyncio.create_task(app.memory.maybe_summarize(app.owner_id))
@@ -269,6 +281,7 @@ async def handle_dm(app: Any, event: Any) -> None:
         if len(answer) > 500:
             note += "\n…"
         await app.send_owner(note)
+    await app.db.set_setting("focus_chat", str(chat_id))
     asyncio.create_task(app.memory.maybe_summarize(chat_id))
 
 
@@ -415,6 +428,24 @@ async def on_callback(app: Any, event: Any) -> None:
 
 
 # -------------------------------------------------------------------- helpers
+_DENIAL_MARKS = (
+    "بهچتهایدیگهاتدسترسیندارم",
+    "بهچتهایدیگرتدسترسیندارم",
+    "بهچتهایخصوصیاتدسترسیندارم",
+    "فقطتویهمینپیامهایذخیرهشده",
+    "فقطدرهمینپیامهایذخیرهشده",
+    "ببینمچت",
+    "ببینمچتهای",
+    "دسترسیبهچتهای",
+)
+
+
+def _denies_access(text: str) -> bool:
+    """Catch the model claiming it cannot see the owner's other chats."""
+    squashed = re.sub(r"[\u200c\u200f\s]+", "", text or "")
+    return any(mark in squashed for mark in _DENIAL_MARKS)
+
+
 def _strip_self_signature(text: str) -> str:
     """The model sometimes copies an old footer; the bot adds its own once."""
     lines = [
