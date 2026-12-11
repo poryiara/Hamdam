@@ -119,6 +119,7 @@
   input:focus{border-color:rgba(34,230,161,.5);box-shadow:0 0 0 4px rgba(34,230,161,.1)}
   .lock.shake{animation:shake .4s}
   @keyframes shake{10%,90%{transform:translateX(-2px)}30%,70%{transform:translateX(4px)}50%{transform:translateX(-6px)}}
+  .keymark{font-size:26px;line-height:1;margin-bottom:6px;opacity:.9}
   .hint{font-size:11px;color:var(--dim);margin-top:10px;text-align:center;line-height:1.9}
   .toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);z-index:9;
     background:rgba(17,20,32,.95);border:1px solid var(--line);color:var(--ink);
@@ -164,20 +165,14 @@
     <!-- lock layer -->
     <div class="lock" id="lock">
       <div style="width:100%;text-align:center">
+        <div class="keymark">🔐</div>
         <h2>ورود مدیر</h2>
-        <p>رمز را بزن تا کنترل باز شود.</p>
-        <input id="pass" type="password" inputmode="text" autocomplete="current-password" placeholder="رمز">
+        <p>فقط رمز. هیچ چیز دیگری لازم نیست.</p>
+        <input id="pass" type="password" inputmode="text" autocomplete="current-password" placeholder="رمز مدیر">
         <div class="row one" style="margin-top:12px">
           <button class="act on" id="btnUnlock">باز کردن</button>
         </div>
         <div class="hint" id="lockHint"></div>
-        <div id="tokenBox" style="display:none;margin-top:14px">
-          <p style="margin:0 0 8px">توکن گیت‌هاب (فقط یک‌بار، روی همین دستگاه می‌ماند):</p>
-          <input id="token" type="password" placeholder="github_pat_…" autocomplete="off">
-          <div class="row one" style="margin-top:12px">
-            <button class="act" id="btnToken">ذخیره و اتصال</button>
-          </div>
-        </div>
       </div>
     </div>
   </div>
@@ -187,21 +182,20 @@
 
 <script>
 const REPO = "poryiara/hamdam";
-const PASS_HASH = "d69a549acda17209e2c59234e6ff69c4d037b42606e9ca6d300d0d6c0ab1246f";
-const LS_TOKEN = "hamdam.gh.token";
-const LS_UNLOCK = "hamdam.unlocked";
+const VAULT = {"v":1,"iter":310000,"salt":"P2PhpJsnIHizbEm7E4/nOQ==","iv":"q0GmtDotqijlwCX7","data":"oNFlMliwoqCkBeLhBwbMlC/2acygj1NPHtGcRes6xQumuj8g0u2qsLvdVPrX43GLBlkuPwkvBTV7jprWPqOmMps8buI8uP78q2kS1I9SWPRGLwrehvi1rammNC7k"};
+const PAUSE_REF = "bot-off";
+const SS_TOKEN = "hamdam.token";
+const LS_GUARD = "hamdam.guard";
 
 const $ = (id) => document.getElementById(id);
 const card = $("card"), lock = $("lock"), orb = $("orb");
 
-let token = localStorage.getItem(LS_TOKEN) || "";
+let token = sessionStorage.getItem(SS_TOKEN) || "";
 let busy = false;
 
 /* ---------------------------------------------------------------- helpers */
-async function sha256(text){
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2,"0")).join("");
-}
+const b64d = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+
 function toast(text){
   const t = $("toast"); t.textContent = text; t.classList.add("show");
   clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2400);
@@ -213,12 +207,11 @@ function say(text, kind){
 }
 function when(iso){
   if (!iso) return "—";
-  const d = new Date(iso);
-  const diff = Math.floor((Date.now() - d.getTime())/1000);
+  const diff = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
   if (diff < 90) return diff + " ثانیه پیش";
-  if (diff < 5400) return Math.floor(diff/60) + " دقیقه پیش";
-  if (diff < 172800) return Math.floor(diff/3600) + " ساعت پیش";
-  return Math.floor(diff/86400) + " روز پیش";
+  if (diff < 5400) return Math.floor(diff / 60) + " دقیقه پیش";
+  if (diff < 172800) return Math.floor(diff / 3600) + " ساعت پیش";
+  return Math.floor(diff / 86400) + " روز پیش";
 }
 
 async function api(path, options = {}){
@@ -227,6 +220,7 @@ async function api(path, options = {}){
     headers: {
       "Authorization": "Bearer " + token,
       "Accept": "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
       "Content-Type": "application/json",
       ...(options.headers || {})
     }
@@ -243,10 +237,10 @@ async function api(path, options = {}){
 /* ------------------------------------------------------------------ state */
 function paint(state){
   const map = {
-    on:    { color:"#22e6a1", text:"روشن است",    glow:"rgba(34,230,161,.55)" },
-    off:   { color:"#ff4d6d", text:"خاموش است",   glow:"rgba(255,77,109,.5)"  },
-    wait:  { color:"#ffc857", text:"در حال بیدار شدن", glow:"rgba(255,200,87,.5)" },
-    error: { color:"#8b93a7", text:"وضعیت نامعلوم", glow:"rgba(139,147,167,.35)" }
+    on:    { color:"#22e6a1", text:"روشن است",        glow:"rgba(34,230,161,.55)" },
+    off:   { color:"#ff4d6d", text:"خاموش است",       glow:"rgba(255,77,109,.5)"  },
+    wait:  { color:"#ffc857", text:"در حال بیدار شدن", glow:"rgba(255,200,87,.5)"  },
+    error: { color:"#8b93a7", text:"وضعیت نامعلوم",   glow:"rgba(139,147,167,.35)" }
   };
   const s = map[state] || map.error;
   document.documentElement.style.setProperty("--state", s.color);
@@ -265,40 +259,74 @@ function paint(state){
 async function refresh(){
   if (!token) return;
   try{
-    const run = await api(`/repos/${REPO}/actions/workflows/live.yml/runs?per_page=1`);
-    const marker = await api(`/repos/${REPO}/git/ref/heads/bot-off`);
-    const r = (run.body && run.body.workflow_runs || [])[0];
+    const [runs, marker] = await Promise.all([
+      api(`/repos/${REPO}/actions/workflows/live.yml/runs?per_page=1`),
+      api(`/repos/${REPO}/git/ref/heads/${PAUSE_REF}`)
+    ]);
+    const r = ((runs.body && runs.body.workflow_runs) || [])[0];
     const isOff = marker.status === 200;
     if (isOff) paint("off");
-    else if (r && (r.status === "in_progress")) paint("on");
+    else if (r && r.status === "in_progress") paint("on");
     else if (r && (r.status === "queued" || r.status === "pending" || r.status === "waiting")) paint("wait");
     else paint(r ? "off" : "error");
 
     const bits = [];
     if (r){
-      bits.push(`<b>${r.head_sha.slice(0,7)}</b> · ${when(r.run_started_at || r.created_at)}`);
-      bits.push(r.conclusion ? `آخرین اجرا: ${r.conclusion}` : `اجرا: ${r.status}`);
+      bits.push(`<b>${r.head_sha.slice(0, 7)}</b> · ${when(r.run_started_at || r.created_at)}`);
+      bits.push(r.conclusion ? `آخرین اجرا: ${r.conclusion}`
+                             : (r.status === "in_progress" ? "در حال اجرا" : "در صف"));
     }
-    bits.push(isOff ? "قفل: بله" : "قفل: خیر");
+    bits.push(isOff ? "کلید: خاموش" : "کلید: روشن");
     $("meta").innerHTML = bits.join(" · ");
   }catch(err){
     paint("error");
-    if (err.status === 401){ say("توکن معتبر نیست؛ دوباره وارد کن.", "err"); lock_now(true); }
+    if (err.status === 401 || err.status === 403){ say("دسترسی رد شد.", "err"); lock_now(true); }
     else say(err.message, "err");
   }
 }
 
 /* ---------------------------------------------------------------- actions */
-async function dispatchPower(state){
-  return api(`/repos/${REPO}/actions/workflows/power.yml/dispatches`, {
-    method: "POST",
-    body: JSON.stringify({ ref: "main", inputs: { state } })
-  });
+function busyRuns(list){
+  return ((list && list.workflow_runs) || [])
+    .filter(r => ["in_progress","queued","pending","waiting"].includes(r.status))
+    .map(r => r.id);
 }
+
+async function cancelIds(ids){
+  for (const id of ids){
+    try { await api(`/repos/${REPO}/actions/runs/${id}/cancel`, { method: "POST" }); } catch (_) {}
+  }
+}
+
 async function dispatchLive(){
   return api(`/repos/${REPO}/actions/workflows/live.yml/dispatches`, {
     method: "POST", body: JSON.stringify({ ref: "main" })
   });
+}
+
+async function pauseNow(){
+  const main = await api(`/repos/${REPO}/git/ref/heads/main`);
+  const sha = main.body.object.sha;
+  const running = busyRuns((await api(`/repos/${REPO}/actions/workflows/live.yml/runs?per_page=15`)).body);
+  const marker = await api(`/repos/${REPO}/git/ref/heads/${PAUSE_REF}`);
+  if (marker.status === 200){
+    await api(`/repos/${REPO}/git/refs/heads/${PAUSE_REF}`, {
+      method: "PATCH", body: JSON.stringify({ sha, force: true })
+    });
+  } else {
+    await api(`/repos/${REPO}/git/refs`, {
+      method: "POST", body: JSON.stringify({ ref: "refs/heads/" + PAUSE_REF, sha })
+    });
+  }
+  await cancelIds(running);
+}
+
+async function resumeNow(){
+  const marker = await api(`/repos/${REPO}/git/ref/heads/${PAUSE_REF}`);
+  if (marker.status === 200){
+    await api(`/repos/${REPO}/git/refs/heads/${PAUSE_REF}`, { method: "DELETE" });
+  }
+  await dispatchLive();
 }
 
 async function guard(fn){
@@ -309,39 +337,39 @@ async function guard(fn){
   finally {
     busy = false;
     [...document.querySelectorAll("button.act")].forEach(b => b.disabled = false);
-    setTimeout(refresh, 2200);
+    setTimeout(refresh, 2500);
   }
 }
 
 async function turnOn(){
   await guard(async () => {
     say("دارم روشن می‌کنم…");
-    await dispatchPower("on");
     paint("wait");
-    say("دستور روشن‌شدن رفت.", "ok");
+    await resumeNow();
+    say("قفل برداشته شد؛ همدم بالا می‌آید.", "ok");
   });
 }
+
 async function turnOff(){
   await guard(async () => {
     say("دارم خاموش می‌کنم…");
-    await dispatchPower("off");
+    await pauseNow();
     paint("off");
-    say("خاموش شد. حافظه قبلش ذخیره می‌شود.", "ok");
+    say("خاموش شد. حافظه تا آخرین ثانیه ذخیره است.", "ok");
   });
 }
+
 async function restart(){
   await guard(async () => {
     say("ری‌استارت…");
-    await dispatchPower("on");
-    const before = await api(`/repos/${REPO}/actions/workflows/live.yml/runs?per_page=10`);
-    const old = ((before.body && before.body.workflow_runs) || [])
-      .filter(r => r.status === "in_progress" || r.status === "queued");
-    await dispatchLive();
-    for (const r of old){
-      try{
-        await api(`/repos/${REPO}/actions/runs/${r.id}/cancel`, { method: "POST" });
-      }catch(_){}
+    const before = (await api(`/repos/${REPO}/actions/workflows/live.yml/runs?per_page=15`)).body;
+    const old = busyRuns(before);
+    const marker = await api(`/repos/${REPO}/git/ref/heads/${PAUSE_REF}`);
+    if (marker.status === 200){
+      await api(`/repos/${REPO}/git/refs/heads/${PAUSE_REF}`, { method: "DELETE" });
     }
+    await dispatchLive();
+    await cancelIds(old);
     paint("wait");
     say("ری‌استارت شد؛ نسخه‌ی تازه بالا می‌آید.", "ok");
   });
@@ -350,58 +378,81 @@ async function restart(){
 /* ------------------------------------------------------------------- lock */
 function lock_now(show){
   lock.classList.toggle("hide", !show);
-  if (show){ $("pass").value = ""; setTimeout(() => $("pass").focus(), 250); }
+  if (show){
+    $("pass").value = "";
+    $("lockHint").textContent = "";
+    setTimeout(() => $("pass").focus(), 250);
+  }
+}
+
+function guardState(){
+  try { return JSON.parse(localStorage.getItem(LS_GUARD)) || { tries: 0, until: 0 }; }
+  catch (_) { return { tries: 0, until: 0 }; }
+}
+
+function fail(text){
+  lock.classList.add("shake");
+  $("lockHint").textContent = text;
+  setTimeout(() => lock.classList.remove("shake"), 420);
 }
 
 async function unlock(){
   const value = $("pass").value;
-  const hash = await sha256(value);
-  if (hash !== PASS_HASH){
-    lock.classList.add("shake");
-    $("lockHint").textContent = "رمز درست نیست.";
-    setTimeout(() => lock.classList.remove("shake"), 420);
+  if (!value) return;
+  const g = guardState();
+  if (g.until > Date.now()){
+    fail("کمی صبر کن: " + Math.ceil((g.until - Date.now()) / 1000) + " ثانیه");
     return;
   }
-  $("lockHint").textContent = "";
-  localStorage.setItem(LS_UNLOCK, "1");
-  if (!token){
-    $("tokenBox").style.display = "block";
-    $("lockHint").textContent = "رمز درست است. توکن را هم بگذار.";
-    return;
+  $("btnUnlock").disabled = true;
+  $("lockHint").textContent = "در حال باز کردن…";
+  try{
+    const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(value), "PBKDF2", false, ["deriveKey"]);
+    const key = await crypto.subtle.deriveKey(
+      { name: "PBKDF2", salt: b64d(VAULT.salt), iterations: VAULT.iter, hash: "SHA-256" },
+      base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]
+    );
+    const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64d(VAULT.iv) }, key, b64d(VAULT.data));
+    const payload = JSON.parse(new TextDecoder().decode(pt));
+    token = payload.token;
+    sessionStorage.setItem(SS_TOKEN, token);
+    localStorage.removeItem(LS_GUARD);
+    $("pass").value = "";
+    $("lockHint").textContent = "";
+    lock_now(false);
+    refresh();
+  }catch(_){
+    const g2 = guardState();
+    g2.tries = (g2.tries || 0) + 1;
+    if (g2.tries >= 5){ g2.tries = 0; g2.until = Date.now() + 30000; }
+    localStorage.setItem(LS_GUARD, JSON.stringify(g2));
+    token = ""; sessionStorage.removeItem(SS_TOKEN);
+    fail(g2.until > Date.now() ? "پنج بار اشتباه. ۳۰ ثانیه صبر کن." : "رمز درست نیست.");
+  }finally{
+    $("btnUnlock").disabled = false;
   }
-  lock_now(false);
-  refresh();
 }
 
-function saveToken(){
-  const value = $("token").value.trim();
-  if (!value.startsWith("github_pat_") && !value.startsWith("ghp_")){
-    $("lockHint").textContent = "این شبیه توکن گیت‌هاب نیست.";
-    return;
-  }
-  token = value;
-  localStorage.setItem(LS_TOKEN, token);
-  $("tokenBox").style.display = "none";
-  lock_now(false);
-  refresh();
+function signOut(){
+  token = "";
+  sessionStorage.removeItem(SS_TOKEN);
+  say("");
+  paint("error");
+  $("meta").textContent = "";
+  lock_now(true);
 }
 
 /* ------------------------------------------------------------------ wiring */
 orb.addEventListener("click", () => {
-  const text = $("stateText").textContent;
-  if (text.includes("روشن")) turnOff(); else turnOn();
+  const on = $("stateText").textContent.includes("روشن");
+  if (on) turnOff(); else turnOn();
 });
 $("btnOn").addEventListener("click", turnOn);
 $("btnOff").addEventListener("click", turnOff);
 $("btnRestart").addEventListener("click", restart);
 $("btnUnlock").addEventListener("click", unlock);
-$("btnToken").addEventListener("click", saveToken);
+$("btnOut").addEventListener("click", signOut);
 $("pass").addEventListener("keydown", (e) => { if (e.key === "Enter") unlock(); });
-$("token").addEventListener("keydown", (e) => { if (e.key === "Enter") saveToken(); });
-$("btnOut").addEventListener("click", () => {
-  localStorage.removeItem(LS_UNLOCK);
-  lock_now(true);
-});
 document.addEventListener("pointermove", (e) => {
   const b = e.target.closest("button.act");
   if (!b) return;
@@ -411,12 +462,7 @@ document.addEventListener("pointermove", (e) => {
 });
 
 /* boot */
-if (localStorage.getItem(LS_UNLOCK) === "1" && token){
-  lock_now(false);
-  refresh();
-} else {
-  lock_now(true);
-}
+if (token){ lock_now(false); refresh(); } else { lock_now(true); }
 setInterval(() => { if (!lock.classList.contains("hide")) return; refresh(); }, 30000);
 </script>
 </body>
