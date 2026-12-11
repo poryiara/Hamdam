@@ -282,6 +282,9 @@ async def handle_dm(app: Any, event: Any) -> None:
     await app.send(chat_id, answer, reply_to=int(message.id))
     await app.db.add_message(chat_id, "assistant", answer)
     app.STATS["answered"] += 1
+    if (await app.db.get_setting(f"no_pause:{chat_id}") or "") == "1":
+        # he asked for this contact to be answered; show him that it happened
+        await app.send_owner(f"📨 به **{title}** جواب دادم:\n\n{answer[:400]}")
 
     if mode == "ghost":
         note = f"👻 به‌جای تو به **{title}** جواب دادم:\n\n{answer[:500]}"

@@ -231,3 +231,19 @@ def test_answer_skips_when_nothing_is_pending():
     asyncio.run(controls.answer_contact(app, object(), "مامان"))
     assert app.sent == []
     assert "بی‌جواب" in app.replies[-1]
+
+
+def test_parse_activate_forms():
+    assert controls.parse_control("نه دیگه ساکت نباش").action == "activate"
+    assert controls.parse_control("ساکتش نکن").action == "activate"
+    assert controls.parse_control("باهاش صحبت کن").action == "answer"
+
+
+def test_activate_clears_mute_and_pause():
+    app = FakeApp()
+    app.db.profiles[111]["mode"] = "off"
+    asyncio.run(controls.activate_contact(app, object()))
+    assert app.db.profiles[111]["mode"] == "auto"
+    assert app.db.settings["no_pause:111"] == "1"
+    assert app.db.settings["focus_chat"] == "111"
+    assert "ساکت نیست" in app.replies[-1]

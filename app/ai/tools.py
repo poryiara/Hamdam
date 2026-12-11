@@ -352,10 +352,14 @@ class Toolbox:
         title = str(profile.get("title") or chat_id)
         if mode == "off":
             await self.ctx.db.set_profile_mode(chat_id, "off")
+            await self.ctx.db.set_setting(f"no_pause:{chat_id}", "")
             return f"{title} ساکت شد؛ جوابی نمی‌فرستم و پیام‌هایش ذخیره می‌شود."
         if mode == "auto":
             await self.ctx.db.set_profile_mode(chat_id, "auto")
-            return f"{title} برگشت به جواب خودکار."
+            await self.ctx.db.set_setting(f"no_pause:{chat_id}", "1")
+            return (
+                f"{title} برگشت به جواب خودکار و دیگر به‌خاطر حضور پوریا ساکت نمی‌ماند."
+            )
         if mode == "clear":
             await self.ctx.db.set_setting(f"autoreply:{chat_id}", "")
             return f"جواب ثابت {title} پاک شد."

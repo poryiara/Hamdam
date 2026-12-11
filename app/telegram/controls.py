@@ -60,6 +60,13 @@ ANSWER_WITH = re.compile(
 ANSWER_REPLY = re.compile(
     r"(?:^|\s)(?:جواب|پاسخ)\s+(?P<name>.+?)\s+(?:رو|را)\s+(?:بده|بفرست)"
 )
+ANSWER_HIM = re.compile(
+    r"(?:با(?:هاش|ش)|باهاش|به(?:هاش|ش))\s+(?:صحبت|حرف)\s*(?:کن|بزن)"
+)
+ACTIVE_BARE = re.compile(
+    r"^(?:نه\s+)?(?:دیگه\s+)?(?:ساکت\s+نباش|ساکتش?\s+نکن|"
+    r"(?:جواب|پاسخ)\s+(?:بده|بدهش)|پیام\s+بده)(?:\s+دیگه)?\s*[.!]?$"
+)
 ANSWER_BARE = re.compile(
     r"^(?:خب\s+)?(?:جواب|پاسخ)(?:ش)?\s+(?:رو|را)\s+(?:بده|بفرست)"
 )
@@ -122,8 +129,10 @@ def parse_control(raw: str) -> Control | None:
     match = ANSWER_WITH.search(text) or ANSWER_REPLY.search(text)
     if match:
         return Control("answer", match.group("name").strip())
-    if ANSWER_BARE.match(text):
+    if ANSWER_BARE.match(text) or ANSWER_HIM.search(text):
         return Control("answer")
+    if ACTIVE_BARE.match(text):
+        return Control("activate")
     if any(phrase in low for phrase in PRESENCE):
         return Control("presence")
     match = RECAP_WITH.search(text) or RECAP_LAST.search(text)
@@ -185,6 +194,8 @@ async def apply_control(app: Any, event: Any, raw: str) -> bool:
         return await answer_contact(app, event, control.name)
     if control.action == "resume":
         return await resume_contact(app, event)
+    if control.action == "activate":
+        return await activate_contact(app, event)
 
     rows = await _resolve(app, control.name)
     if not rows and any(word in control.name.lower() for word in MODEL_WORDS):
@@ -312,6 +323,25 @@ async def _pick_contact(app: Any, name: str) -> tuple[dict[str, Any] | None, str
     if recent:
         return recent[0], ""
     return None, "هنوز مخاطبی ثبت نشده."
+
+
+async def activate_contact(app: Any, event: Any) -> bool:
+    """«نه دیگه ساکت نباش»: bring the focused contact back to auto, no pause."""
+    profile, error = await _pick_contact(app, "")
+    if profile is None:
+        await app.reply(event, error)
+        return True
+    chat_id = int(profile["chat_id"])
+    title = str(profile.get("title") or profile.get("username") or chat_id)
+    await app.db.set_profile_mode(chat_id, "auto")
+    await app.db.set_setting(f"no_pause:{chat_id}", "1")
+    await app.db.set_setting("focus_chat", str(chat_id))
+    await app.reply(
+        event,
+        f"باشه، **{title}** دیگر ساکت نیست. از این به بعد پیام‌هایش را جواب می‌دهم "
+        "و هر جوابی که رفت، همان لحظه برایت می‌فرستم تا بدانی واقعاً رفته.",
+    )
+    return True
 
 
 async def resume_contact(app: Any, event: Any) -> bool:
