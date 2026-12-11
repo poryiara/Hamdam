@@ -11,9 +11,9 @@ on:
         description: "همدم روشن باشد یا خاموش"
         type: choice
         options:
-          - on
-          - off
-        default: on
+          - "on"
+          - "off"
+        default: "on"
 
 concurrency:
   group: hamdam-power
