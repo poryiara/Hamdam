@@ -1,0 +1,80 @@
+name: power
+
+# کلید روشن/خاموش همدم از خود گیت‌هاب.
+# Actions → power → Run workflow → on یا off → Run workflow
+# off: یک برنچ نشانه (bot-off) می‌سازد و اجرای در حال انجام را کنسل می‌کند.
+# on: نشانه را پاک می‌کند و live را همین حالا استارت می‌زند.
+on:
+  workflow_dispatch:
+    inputs:
+      state:
+        description: "همدم روشن باشد یا خاموش"
+        type: choice
+        options:
+          - on
+          - off
+        default: on
+
+concurrency:
+  group: hamdam-power
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  switch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: turn off
+        if: inputs.state == 'off'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          git config user.name "hamdam-bot"
+          git config user.email "hamdam-bot@users.noreply.github.com"
+          git checkout --orphan bot-off-tmp
+          git rm -rf --cached . >/dev/null 2>&1 || true
+          echo "paused at $(date -u +%FT%TZ) by ${{ github.actor }}" > PAUSED
+          git add -f PAUSED
+          git commit -q -m "pause hamdam"
+          git push -f origin HEAD:bot-off
+          api="https://api.github.com/repos/${{ github.repository }}"
+          auth="Authorization: Bearer $GH_TOKEN"
+          ids=$(curl -s -H "$auth" -H "Accept: application/vnd.github+json" \
+            "$api/actions/workflows/live.yml/runs?status=in_progress&per_page=20" \
+            | jq -r '.workflow_runs[].id')
+          for id in $ids; do
+            echo "cancelling live run $id"
+            curl -s -X POST -H "$auth" -H "Accept: application/vnd.github+json" \
+              "$api/actions/runs/$id/cancel" >/dev/null || true
+          done
+          ids=$(curl -s -H "$auth" -H "Accept: application/vnd.github+json" \
+            "$api/actions/workflows/live.yml/runs?status=queued&per_page=20" \
+            | jq -r '.workflow_runs[].id')
+          for id in $ids; do
+            echo "cancelling queued live run $id"
+            curl -s -X POST -H "$auth" -H "Accept: application/vnd.github+json" \
+              "$api/actions/runs/$id/cancel" >/dev/null || true
+          done
+          echo "hamdam is OFF"
+
+      - name: turn on
+        if: inputs.state == 'on'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          git push origin --delete bot-off >/dev/null 2>&1 \
+            && echo "pause marker removed" \
+            || echo "no pause marker was set"
+          api="https://api.github.com/repos/${{ github.repository }}"
+          auth="Authorization: Bearer $GH_TOKEN"
+          curl -s -o /dev/null -w "dispatch live: %{http_code}\n" -X POST \
+            -H "$auth" -H "Accept: application/vnd.github+json" \
+            -d '{"ref":"main"}' "$api/actions/workflows/live.yml/dispatches"
+          echo "hamdam is ON"

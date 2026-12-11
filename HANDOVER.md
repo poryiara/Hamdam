@@ -96,6 +96,7 @@ scripts/
   models.py               فهرست مدل‌های مجاز کلید API
 .github/workflows/
   live.yml                اجرای اصلی ربات
+  power.yml               کلید روشن/خاموش از خود گیت‌هاب
   ci.yml                  تست‌ها روی هر push
   notice.yml              ارسال پیام به Saved Messages با دیسپچ
   keepalive.yml           پینگ HEALTH_URL (فقط برای Render/Koyeb؛ در حالت گیت‌هاب لازم نیست)
@@ -313,6 +314,17 @@ git add -A && git commit -m "..." && git push
 # سپس:
 # POST /repos/poryiara/hamdam/actions/workflows/live.yml/dispatches  {"ref":"main"}
 ```
+
+### خاموش و روشن کردن از گیت‌هاب
+
+Actions → **power** → Run workflow → `state` را روی `on` یا `off` بگذار → Run workflow.
+
+- `off`: برنچ نشانه‌ی `bot-off` ساخته می‌شود و همه‌ی اجراهای `live` (در حال انجام و در صف)
+  کنسل می‌شوند. از آن به بعد هر اجرای کورن در همان قدم اول با پیام
+  «switched off» رد می‌شود و ربات بالا نمی‌آید.
+- `on`: برنچ `bot-off` پاک می‌شود و `live` همان لحظه دیسپچ می‌شود.
+
+وضعیت خاموشی در برنچ `bot-off` می‌ماند، پس با ری‌استارت گیت‌هاب یا ری‌دپلوی از بین نمی‌رود.
 
 قاعده‌ی طلایی: **اول اجرای جدید را دیسپچ کن، بعد اجرای قبلی را کنسل کن.**
 اگر برعکس کنی، بین دو اجرا ربات خاموش می‌ماند.

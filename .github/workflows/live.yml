@@ -23,12 +23,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: power switch
+        id: power
+        run: |
+          if git ls-remote --exit-code --heads origin bot-off >/dev/null 2>&1; then
+            echo "on=false" >> "$GITHUB_OUTPUT"
+            echo "hamdam is switched off from the power workflow; nothing to do"
+          else
+            echo "on=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/setup-python@v5
+        if: steps.power.outputs.on == 'true'
         with:
           python-version: "3.12"
           cache: pip
 
       - name: restore memory
+        if: steps.power.outputs.on == 'true'
         env:
           DB_KEY: ${{ secrets.DB_KEY }}
         run: |
@@ -51,9 +63,11 @@ jobs:
           fi
 
       - name: install
+        if: steps.power.outputs.on == 'true'
         run: pip install -r requirements.txt
 
       - name: write .env
+        if: steps.power.outputs.on == 'true'
         run: |
           cat > .env <<'ENVEOF'
           ${{ secrets.ENV_FILE }}
@@ -65,6 +79,7 @@ jobs:
 
       - name: run hamdam
         id: bot
+        if: steps.power.outputs.on == 'true'
         continue-on-error: true
         env:
           DB_KEY: ${{ secrets.DB_KEY }}
@@ -130,7 +145,7 @@ jobs:
           exit "$STATUS"
 
       - name: save memory
-        if: always()
+        if: always() && steps.power.outputs.on == 'true'
         env:
           DB_KEY: ${{ secrets.DB_KEY }}
         run: |
@@ -155,7 +170,7 @@ jobs:
           git push -f origin HEAD:state
 
       - name: crash guard (auto rollback)
-        if: steps.bot.outcome == 'failure'
+        if: steps.bot.outcome == 'failure' && steps.power.outputs.on == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -203,7 +218,7 @@ jobs:
           fi
 
       - name: fail if the bot crashed
-        if: steps.bot.outcome == 'failure'
+        if: steps.bot.outcome == 'failure' && steps.power.outputs.on == 'true'
         run: |
           echo "hamdam exited with an error; see the run log above."
           exit 1
