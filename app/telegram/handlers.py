@@ -129,6 +129,9 @@ async def handle_saved(app: Any, event: Any) -> None:
         if await commands.dispatch(app, event):
             return
 
+    if await commands.maybe_report_quota(app, text):
+        return
+
     if await commands.maybe_switch_provider(app, text):
         return
 

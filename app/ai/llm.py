@@ -97,6 +97,9 @@ class LLM:
         self._keys = [key for key in (cfg.api_key, cfg.api_key_2) if key]
         self._key_index = 0
         self._models_cache: list[dict[str, Any]] | None = None
+        self.last_limits: dict[str, Any] = {}
+        self.last_model: str = ""
+        self.last_error: str = ""
         self._resolved: str = "" if cfg.model == "auto" else cfg.model
         self._vision_resolved: str = cfg.vision_model
 
@@ -393,6 +396,7 @@ class LLM:
         resp = await self._client.post(
             f"{self.cfg.base_url}/chat/completions", json=payload, headers=self._auth()
         )
+        self._note_limits(resp.headers)
         self._check(resp)
         data = resp.json()
         choice = (data.get("choices") or [{}])[0]
@@ -400,9 +404,10 @@ class LLM:
         usage = data.get("usage") or {}
         text = _content_to_text(message.get("content"))
         calls = _parse_tool_calls(message.get("tool_calls") or [])
+        self.last_model = data.get("model") or model
         return LLMResult(
             text=text,
-            model=data.get("model") or model,
+            model=self.last_model,
             tool_calls=calls,
             prompt_tokens=int(usage.get("prompt_tokens") or 0),
             completion_tokens=int(usage.get("completion_tokens") or 0),
@@ -422,6 +427,7 @@ class LLM:
             json=payload,
             headers=self._auth(),
         ) as resp:
+            self._note_limits(resp.headers)
             if resp.status_code >= 400:
                 body = (await resp.aread()).decode("utf-8", "ignore")
                 self._raise_for(resp.status_code, body)
@@ -464,6 +470,7 @@ class LLM:
                         if fn.get("arguments"):
                             slot["arguments"] += fn["arguments"]
 
+        self.last_model = resolved_model
         return LLMResult(
             text="".join(chunks).strip(),
             model=resolved_model,
@@ -471,6 +478,20 @@ class LLM:
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
         )
+
+    def _note_limits(self, headers: Any) -> None:
+        """Remember the provider's own quota numbers when it sends them."""
+        remaining_requests = headers.get("x-ratelimit-remaining-requests")
+        remaining_tokens = headers.get("x-ratelimit-remaining-tokens")
+        if remaining_requests is None and remaining_tokens is None:
+            return
+        self.last_limits = {
+            "remaining_requests": remaining_requests,
+            "remaining_tokens": remaining_tokens,
+            "reset_requests": headers.get("x-ratelimit-reset-requests", ""),
+            "reset_tokens": headers.get("x-ratelimit-reset-tokens", ""),
+            "at": time.time(),
+        }
 
     @staticmethod
     def _check(resp: httpx.Response) -> None:

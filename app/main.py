@@ -6,6 +6,7 @@ import logging
 import os
 import signal
 import sys
+import time
 from datetime import datetime
 
 from . import health
@@ -20,13 +21,23 @@ from .utils import tzinfo
 log = logging.getLogger("hamdam")
 
 
-async def _lifecycle_notice(app: Hamdam, head: str) -> None:
+async def _lifecycle_notice(
+    app: Hamdam, head: str, key: str, min_gap: float = 600.0
+) -> None:
+    """Tell the owner in Saved Messages, but never spam a restart loop."""
+    try:
+        last = float(await app.db.get_setting(key) or 0.0)
+        if last and time.time() - last < min_gap:
+            return
+    except Exception:  # noqa: BLE001 - a broken setting must not block the notice
+        pass
     try:
         stamp = datetime.now(tzinfo(app.cfg.timezone)).strftime("%H:%M")
         await asyncio.wait_for(
             app.send_owner(f"{head} — ساعت {stamp} به وقت تهران."),
             timeout=20,
         )
+        await app.db.set_setting(key, str(time.time()))
     except Exception as exc:  # noqa: BLE001
         log.debug("lifecycle notice failed: %s", exc)
 
@@ -133,7 +144,7 @@ async def run() -> int:
             pass
 
     log.info("hamdam is live — %s", ROOT)
-    await _lifecycle_notice(app, "🟢 همدم روشن شد")
+    await _lifecycle_notice(app, "🟢 همدم روشن شد", "notice:started")
     run_task = asyncio.create_task(app.run())
     stop_task = asyncio.create_task(stop_event.wait())
     try:
@@ -141,7 +152,9 @@ async def run() -> int:
         if stop_task in done and not run_task.done():
             log.info("shutdown requested")
             health.update(status="stopping")
-            await _lifecycle_notice(app, "🔴 همدم خاموش می‌شود")
+            await _lifecycle_notice(
+                app, "🔴 همدم خاموش می‌شود", "notice:stopped", min_gap=60.0
+            )
             await app.shutdown()
             try:
                 await asyncio.wait_for(app.client.disconnect(), timeout=15)

@@ -487,8 +487,9 @@ PROVIDER_NAMES = {
 
 PRIMARY_MODEL_RE = re.compile(
     r"مدل\s*(?:اصلی|اول|پیش\s*فرض|معمولی|همیشگی|قبلی)"
-    r"|(?:اصلی|اول)\s*(?:رو|را)?\s*(?:ببر|برگردون|برگردان|بذار|بزار)"
-    r"|برگرد(?:ش)?\s*(?:رو|به)\s*(?:مدل\s*)?(?:اصلی|اول)"
+    r"|(?:اصلی|اول)\s*(?:رو|را)?\s*(?:ببر|برگردون|برگردان|بذار|بزار|کن)"
+    r"|(?:برو|برگرد|بپر|سوئیچ|سوییچ|ببر|برگردون)\s*"
+    r"(?:روی|رو|به|سراغ)?\s*(?:مدل\s*)?(?:اصلی|اول)"
 )
 AUTO_MODEL_RE = re.compile(r"خودکار")
 MODEL_FIELD_RE = re.compile(r"مدل|مغز|مسیر|جواب\s*ها|پاسخ\s*ها")
@@ -512,6 +513,25 @@ def _model_names(app: Any) -> tuple[str, str]:
     return first_name or "مدل اول", second_name or ""
 
 
+def _provider_limit_note(app: Any, name: str) -> str:
+    """Tell the owner up front when the chosen provider is already limited."""
+    left = 0
+    cooldown = getattr(app.llm, "cooldown_left", None)
+    if callable(cooldown):
+        left = cooldown(name)
+    provider = getattr(app.llm, "secondary" if name == "second" else "primary", None)
+    limits = getattr(provider, "last_limits", {}) or {}
+    exhausted = any(
+        str(limits.get(key, "")) == "0"
+        for key in ("remaining_tokens", "remaining_requests")
+    )
+    if left:
+        return f" البته الان حدود {left} ثانیه در محدودیت است؛ تا آن موقع با مدل دیگر جواب می‌دهم."
+    if exhausted:
+        return " سهمیه‌اش الان صفر شده؛ تا ریست شدنش با مدل دیگر جواب می‌دهم."
+    return ""
+
+
 def _provider_state_text(app: Any) -> str:
     first_name, second_name = _model_names(app)
     forced = getattr(app.llm, "forced", "") or ""
@@ -524,7 +544,8 @@ def _provider_state_text(app: Any) -> str:
     else:
         now = f"**{first_name}**"
     return (
-        f"الان روی {now} هستم.\n"
+        f"الان روی {now} هستم.{_provider_limit_note(app, forced)}"
+        "\n"
         f"مدل‌های موجود: **{first_name}** (گراک)"
         + (f" و **{second_name}** (جمینای)" if second_name else "")
         + "."
@@ -545,9 +566,12 @@ async def _switch_provider(app: Any, name: str) -> None:
         label = f"**{second_name}** (جمینای)" if second_name else "مدل دوم (جمینای)"
     else:
         label = f"**{first_name}** (گراک)"
+    note = _provider_limit_note(app, name)
     await app.send_owner(
-        f"باشه، از این به بعد همه‌ی جواب‌ها با {label} ساخته می‌شوند. "
-        "برای برگشت به حالت خودکار بگو «مدل رو خودکار کن»."
+        f"باشه، روی {label} گذاشتم؛ از این به بعد جواب‌ها با همین ساخته می‌شوند."
+        f"{note} "
+        "اگر وسط کار سقف مصرفش پر شود، موقتاً با مدل دیگر جواب می‌دهم و همان موقع "
+        "بهت خبر می‌دهم. برای برگشت به حالت خودکار بگو «مدل رو خودکار کن»."
     )
 
 
@@ -590,6 +614,32 @@ async def _recent_provider_change(app: Any, window: float = 900) -> bool:
         return False
 
 
+QUOTA_RE = re.compile(
+    r"سهمی(?:ه|ت|ش|م|تون|شون)|کوتا|quota|لیمیت|rate\s*limit|"
+    r"چقدر\s*(?:از\s*)?(?:سهمی(?:ه|ت|ش|م|تون|شون)|لیمیت|اعتبار|مونده|مانده)|"
+    r"چقدر\s*(?:توکن|درخواست)\s*(?:مونده|مانده|دارم)"
+)
+
+
+async def maybe_report_quota(app: Any, text: str) -> bool:
+    """Answer quota questions from real headers, or say the number is unknown."""
+    low = (text or "").lower().replace("\u200c", "")
+    if not QUOTA_RE.search(low):
+        return False
+    reporter = getattr(app.llm, "quota_report", None)
+    report = reporter() if callable(reporter) else ""
+    if not report:
+        report = "سرویس‌دهنده برای درخواست‌های اخیر عدد سهمیه نفرستاده؛ نمی‌توانم دقیق بگویم."
+    await app.send_owner(
+        "سهمیه‌ی الان:\n"
+        f"{report}\n\n"
+        "این اعداد از هدر پاسخ خود سرویس‌دهنده می‌آید، نه حدس؛ سهمیه‌ی لحظه‌ای "
+        "است و سقف روزانه را سرویس‌دهنده در هدر نمی‌فرستد. اگر عددی نفرستاده باشد، "
+        "صادقانه می‌گویم که نمی‌دانم. اگر ۴۲۹ بخوریم هم همان لحظه خبر می‌دهم."
+    )
+    return True
+
+
 async def maybe_switch_provider(app: Any, text: str) -> bool:
     """Understand plain-language model switching, without asking the model.
 
@@ -626,7 +676,8 @@ async def maybe_switch_provider(app: Any, text: str) -> bool:
             if word not in low:
                 continue
             explicit = (
-                f"پیش فرض {word}" in low
+                "منظورم" in low
+                or f"پیش فرض {word}" in low
                 or f"پیش‌فرض {word}" in low
                 or f"با {word}" in low
                 or f"روی {word}" in low
@@ -635,7 +686,7 @@ async def maybe_switch_provider(app: Any, text: str) -> bool:
             )
             if not explicit and "مدل" not in low:
                 continue
-            if not any(verb in low for verb in SWITCH_VERBS):
+            if "منظورم" not in low and not any(verb in low for verb in SWITCH_VERBS):
                 continue
             if is_question(low) and "می‌خوام" not in low and "میخوام" not in low:
                 # «جمینای بهتره یا گراک؟» is chat, not a setting change

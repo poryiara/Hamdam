@@ -233,3 +233,9 @@ def test_a_repeated_long_answer_is_sent_once():
     cleaned = dedupe_blocks(text)
     assert cleaned.count("Base URL") == 1
     assert "ذخیره" in cleaned
+
+
+def test_model_and_quota_questions_stay_private_in_dms():
+    assert controls.is_private_question("مدلت چیه")
+    assert controls.is_private_question("چه مدلی هستی")
+    assert controls.is_private_question("سهمیت چقدره")

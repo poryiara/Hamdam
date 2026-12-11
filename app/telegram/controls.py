@@ -95,7 +95,10 @@ PRIVATE_RE = re.compile(
     r"(?:\u062a\u063a\u06cc\u06cc\u0631|\u0639\u0648\u0636|\u062f\u0631\u0633\u062a)|"
     r"\u0645\u062f\u0644(?:\u0634|\u062a|\u0631\u0628\u0627\u062a)?\s*(?:\u0631\u0648|\u0631\u0627)?\s*"
     r"(?:\u0639\u0648\u0636|\u062a\u063a\u06cc\u06cc\u0631|\u06a9\u0646)|"
-    r"\u062a\u063a\u06cc\u06cc\u0631\s*(?:\u0628\u062f\u0647|\u0628\u062f\u06cc|\u06a9\u0646|\u0628\u062f\u0647\u06cc))"
+    r"\u062a\u063a\u06cc\u06cc\u0631\s*(?:\u0628\u062f\u0647|\u0628\u062f\u06cc|\u06a9\u0646|\u0628\u062f\u0647\u06cc)|"
+    r"مدل(?:ت|ت\s*چیه|\s*تو|\s*خودت|\s*فعلی|\s*الان)|"
+    r"چه\s*مدلی\s*(?:هستی|هستید)|سهمی(?:ه|ت|ش|م|تون|شون)|"
+    r"کوتا|quota|لیمیت|rate\s*limit)"
 )
 
 WHY_RE = re.compile(
@@ -116,6 +119,8 @@ MODELS_RE = re.compile(
     r"|(?:با|روی)\s*(?:چه|کدام|کدوم)\s*مدلی"
     r"|(?:چه|کدام|کدوم)\s*مدلی"
     r"|الان\s*با\s*چی"
+    r"|مدل(?:ت|ت\s*چیه|\s*تو|\s*خودت|\s*فعلی|\s*الان)"
+    r"|چه\s*مدلی\s*(?:هستی|هستید|داری)"
 )
 CONNECTION_WORDS = ("در ارتباطی", "در ارتباط هستی", "وصل هستی", "داره حرف می‌زنه", "دارد حرف می‌زند")
 
@@ -391,6 +396,12 @@ async def show_models(app: Any, event: Any) -> bool:
     lines: list[str] = []
     primary = getattr(app.llm, "primary", None) or app.llm
     model = getattr(primary, "model", "") or getattr(app.llm, "model", "—")
+    used = (
+        getattr(app.llm, "last_model_used", "")
+        or getattr(primary, "last_model", "")
+        or model
+    )
+    lines.append(f"- **آخرین جواب با:** {used}")
     lines.append(f"- **مدل اصلی:** {model} (Groq)")
     chain: list[str] = []
     try:
@@ -404,11 +415,14 @@ async def show_models(app: Any, event: Any) -> bool:
         lines.append(f"- **مدل دوم:** {second.model} (مسیر عمیق و جایگزین)")
     forced = getattr(app.llm, "forced_label", "") or ""
     if forced:
-        lines.append(f"- **الان مجبور به:** {forced}")
+        lines.append(f"- **اجباری روی:** {forced}")
     else:
-        lines.append("- **الان:** خودکار، بر اساس نوع پیام")
+        lines.append("- **حالت:** خودکار، بر اساس نوع پیام")
+    reporter = getattr(app.llm, "quota_report", None)
+    if callable(reporter):
+        lines.append("\n**سهمیه‌ی آخرین درخواست:**\n" + reporter())
     lines.append(
-        "\nمی‌توانم بین همین‌ها جابه‌جا شوم: «با جمینای حرف بزن»، «پیش‌فرض روی گراک باش»، "
+        "\nمی‌توانم بین همین‌ها جابه‌جا شوم: «برو روی اصلی»، «با جمینای حرف بزن»، "
         "«مدل رو خودکار کن»."
     )
     await app.reply(event, "\n".join(lines))

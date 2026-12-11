@@ -263,6 +263,8 @@ def test_asking_which_model_is_running_never_reaches_the_model():
         "الان با چه مدلی حرف می‌زنی",
         "چه مدلی داری",
         "کدوم مدل جواب می‌ده",
+        "مدلت چیه",
+        "تو چه مدلی هستی",
     ):
         control = controls.parse_control(text)
         assert control is not None, text

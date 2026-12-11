@@ -94,6 +94,9 @@ class RouterLLM:
         self._last_route: tuple[str, str] = ("", "")
         self.forced: str = ""  # "", "primary" or "second"
         self._cooldown: dict[int, float] = {}
+        self._last_model: str = ""
+        self.last_failover: dict[str, Any] = {}
+        self._failover_notified: float = 0.0
 
     # ------------------------------------------------------------- delegation
     @property
@@ -115,6 +118,61 @@ class RouterLLM:
     @property
     def last_route(self) -> tuple[str, str]:
         return self._last_route
+
+    @property
+    def last_model_used(self) -> str:
+        return self._last_model or self.forced_label or ""
+
+    def cooldown_left(self, provider: str) -> int:
+        target = self.secondary if provider == "second" else self.primary
+        if target is None:
+            return 0
+        return max(0, int(self._cooldown.get(id(target), 0.0) - time.time()))
+
+    def quota_report(self) -> str:
+        """Real numbers from the providers' response headers, never guesses."""
+        lines: list[str] = []
+        for label, provider in (("گراک", self.primary), ("جمینای", self.secondary)):
+            if provider is None:
+                continue
+            limits = getattr(provider, "last_limits", {}) or {}
+            model = getattr(provider, "last_model", "") or provider.model
+            if limits:
+                requests = limits.get("remaining_requests")
+                tokens = limits.get("remaining_tokens")
+                reset = limits.get("reset_tokens") or limits.get("reset_requests") or "—"
+                parts = []
+                if tokens not in (None, ""):
+                    parts.append(f"{tokens} توکن")
+                if requests not in (None, ""):
+                    parts.append(f"{requests} درخواست")
+                body = " و ".join(parts) if parts else "عدد نامشخص"
+                lines.append(f"- **{label}** ({model}): {body} باقی مانده؛ ریست تا {reset}.")
+            else:
+                lines.append(f"- **{label}** ({model}): سرور برای آخرین درخواست عدد سهمیه نفرستاد.")
+            left = self.cooldown_left("second" if label == "جمینای" else "primary")
+            if left:
+                lines.append(f"  - الان حدود {left} ثانیه در محدودیت است.")
+        return "\n".join(lines) or "سهمیه‌ای برای گزارش پیدا نکردم."
+
+    def pop_failover_notice(self) -> str:
+        """One message per failover, so a quota problem is never silent."""
+        event = self.last_failover or {}
+        when = float(event.get("at") or 0.0)
+        if not when or when <= self._failover_notified:
+            return ""
+        self._failover_notified = when
+        source = event.get("from", "مدل اول")
+        target = event.get("to", "مدل دوم")
+        reason = (
+            "به سقف مصرف خورد"
+            if "429" in str(event.get("error", ""))
+            else "جواب نداد"
+        )
+        return (
+            f"⚠️ **{source}** {reason}. "
+            f"الان موقتاً با **{target}** جواب می‌دهم."
+        )
 
     def set_model(self, model: str) -> None:
         self.primary.set_model(model)
@@ -188,7 +246,9 @@ class RouterLLM:
         if self._cooling(provider):
             raise LLMError("provider cooling down after a rate limit")
         try:
-            return await provider.chat(messages, **options)
+            result = await provider.chat(messages, **options)
+            self._last_model = getattr(result, "model", "") or self._last_model
+            return result
         except Exception as exc:  # noqa: BLE001
             if "429" in str(exc):
                 wait = 120.0
@@ -254,6 +314,14 @@ class RouterLLM:
             try:
                 return await self._ask(first, messages, on_token=on_token, **options)
             except Exception as exc:  # noqa: BLE001 - keep the bot alive
+                source = "گراک" if self.forced == "primary" else "جمینای"
+                target = "جمینای" if self.forced == "primary" else "گراک"
+                self.last_failover = {
+                    "from": source,
+                    "to": target,
+                    "error": str(exc)[:160],
+                    "at": time.time(),
+                }
                 log.warning("forced provider failed (%s); using backup", exc)
                 try:
                     return await self._ask(
