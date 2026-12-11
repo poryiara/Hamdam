@@ -90,6 +90,7 @@ class RouterLLM:
         self.primary = primary
         self.secondary = secondary
         self._last_route: tuple[str, str] = ("", "")
+        self.forced: str = ""  # "", "primary" or "second"
 
     # ------------------------------------------------------------- delegation
     @property
@@ -114,6 +115,18 @@ class RouterLLM:
 
     def set_model(self, model: str) -> None:
         self.primary.set_model(model)
+
+    def set_forced(self, provider: str) -> None:
+        """Pin every reply to one provider until the owner says otherwise."""
+        self.forced = provider if provider in {"primary", "second"} else ""
+
+    @property
+    def forced_label(self) -> str:
+        if self.forced == "primary":
+            return self.primary.model
+        if self.forced == "second" and self.secondary is not None:
+            return self.secondary.model
+        return ""
 
     async def resolve_model(self) -> str:
         return await self.primary.resolve_model()
@@ -182,6 +195,23 @@ class RouterLLM:
             "max_tokens": max_tokens,
             "max_tool_rounds": max_tool_rounds,
         }
+        if (
+            model is None
+            and self.secondary is not None
+            and self.forced in {"primary", "second"}
+        ):
+            first = self.primary if self.forced == "primary" else self.secondary
+            backup = self.secondary if self.forced == "primary" else self.primary
+            self._last_route = ("forced", "به انتخاب صاحب حساب")
+            log.info("forced provider: %s", self.forced)
+            try:
+                return await first.chat(
+                    messages, on_token=on_token, **options
+                )
+            except Exception as exc:  # noqa: BLE001 - keep the bot alive
+                log.warning("forced provider failed (%s); using backup", exc)
+                return await backup.chat(messages, on_token=on_token, **options)
+
         if not smart or not self.enabled or model is not None:
             return await self.primary.chat(
                 messages, model=model, on_token=on_token, **options

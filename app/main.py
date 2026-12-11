@@ -73,6 +73,9 @@ async def run() -> int:
     primary = LLM(cfg)
     secondary = LLM(secondary_cfg) if secondary_cfg else None
     llm = RouterLLM(cfg, primary, secondary)
+    forced = await db.get_setting("forced_provider")
+    if forced:
+        llm.set_forced(str(forced))
     memory = MemoryService(db, llm, cfg)
     if secondary is not None:
         log.info(

@@ -89,6 +89,9 @@ async def handle_saved(app: Any, event: Any) -> None:
         if await commands.dispatch(app, event):
             return
 
+    if await commands.maybe_switch_provider(app, text):
+        return
+
     from . import dev
 
     if await dev.triage_saved(app, event, text):
@@ -227,6 +230,7 @@ async def handle_dm(app: Any, event: Any) -> None:
     if await _owner_busy(app, chat_id, since=started):
         log.info("owner replied while generating for %s; dropping the draft", chat_id)
         return
+    answer = _strip_self_signature(answer)
     if app.cfg.dm_bot_notice and mode != "ghost" and text and app.cfg.dm_notice_text:
         answer = f"{answer.rstrip()}\n\n{app.cfg.dm_notice_text}"
     try:
@@ -284,6 +288,7 @@ async def _suggest(app: Any, event: Any, chat_id: int, title: str, incoming: str
     answer = (answer or "").strip()
     if not answer:
         return
+    answer = _strip_self_signature(answer)
     if app.cfg.dm_bot_notice and mode != "ghost" and app.cfg.dm_notice_text:
         answer = f"{answer}\n\n{app.cfg.dm_notice_text}"
     suggestion_id = await app.db.add_message(chat_id, "suggestion", answer, int(event.message.id))
@@ -387,6 +392,15 @@ async def on_callback(app: Any, event: Any) -> None:
 
 
 # -------------------------------------------------------------------- helpers
+def _strip_self_signature(text: str) -> str:
+    """The model sometimes copies an old footer; the bot adds its own once."""
+    lines = [
+        line
+        for line in (text or "").splitlines()
+        if "همدم (ربات دستیار پوریا)" not in line
+        and "ساخته‌شده توسط پوریا" not in line
+    ]
+    return "\n".join(lines).strip()
 def _display_name(entity: Any) -> str:
     if entity is None:
         return "ناشناس"

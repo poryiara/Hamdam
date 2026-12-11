@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ..ai.persona import summary_prompt
+from ..ai.triage import is_question
 from . import dev
 from ..config import Settings
 from ..utils import extract_json, fmt_duration, parse_when, short_number, tzinfo
@@ -479,6 +480,60 @@ async def cmd_best(app: Any, event: Any, args: str) -> None:
     await app.reply(event, f"مسیریابی هوشمند: **{state}**{note}")
 
 
+PROVIDER_NAMES = {
+    "second": ("جمینای", "جمنای", "جیمینای", "gemini"),
+    "primary": ("گراک", "گروک", "قروک", "groq", "qwen", "کوئن"),
+}
+
+
+async def _switch_provider(app: Any, name: str) -> None:
+    await app.db.set_setting("forced_provider", name)
+    if hasattr(app.llm, "set_forced"):
+        app.llm.set_forced(name)
+    label = "جمینای" if name == "second" else "گراک"
+    await app.send_owner(
+        f"باشه، از این به بعد همه‌ی جواب‌ها با **{label}** ساخته می‌شوند. "
+        "برای برگشت به حالت خودکار بگو «مدل رو خودکار کن»."
+    )
+
+
+async def maybe_switch_provider(app: Any, text: str) -> bool:
+    """Understand «با جمینای حرف بزنم» / «پیش‌فرض روی گراک» in plain chat."""
+    low = (text or "").lower().strip()
+    if not low:
+        return False
+    if "خودکار" in low and ("مدل" in low or "مسیر" in low):
+        await app.db.set_setting("forced_provider", "")
+        if hasattr(app.llm, "set_forced"):
+            app.llm.set_forced("")
+        await app.send_owner("حالت خودکار شد؛ هر پیام به مدل مناسب خودش می‌رود.")
+        return True
+
+    verbs = ("صحبت", "حرف", "جواب", "برو", "ببر", "سوئیچ", "سوییچ", "عوض", "استفاده", "باش")
+    for name, words in PROVIDER_NAMES.items():
+        for word in words:
+            if word not in low:
+                continue
+            explicit = (
+                f"پیش فرض {word}" in low
+                or f"پیش‌فرض {word}" in low
+                or f"با {word}" in low
+                or f"روی {word}" in low
+                or f"به {word}" in low
+                or f"از {word}" in low
+            )
+            if not explicit:
+                continue
+            if not any(verb in low for verb in verbs):
+                continue
+            if is_question(low) and "می‌خوام" not in low and "میخوام" not in low:
+                # «جمینای بهتره یا گراک؟» is chat, not a setting change
+                continue
+            await _switch_provider(app, name)
+            return True
+    return False
+
+
 async def cmd_brain(app: Any, event: Any, args: str) -> None:
     primary_model = await app.llm.resolve_model()
     lines = [
@@ -496,6 +551,9 @@ async def cmd_brain(app: Any, event: Any, args: str) -> None:
         lines.append(f"مدل دوم: `{second_model}`")
         lines.append(f"آدرس دوم: `{secondary.cfg.base_url}`")
     lines.append(f"مسیریابی هوشمند: **{'روشن' if app.cfg.smart_route else 'خاموش'}**")
+    forced = getattr(app.llm, "forced_label", "")
+    if forced:
+        lines.append(f"اجباری روی: `{forced}` — برای برگشت بگو «مدل رو خودکار کن»")
     route, reason = getattr(app.llm, "last_route", ("", ""))
     if route:
         label = "مدل دقیق" if route == "deep" else "مدل سریع"
