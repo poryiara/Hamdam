@@ -211,3 +211,19 @@ def test_router_cools_a_rate_limited_provider(tmp_path):
         assert primary.calls == calls_before
 
     _asyncio.run(scenario())
+
+
+def test_second_api_key_is_tried_before_failing(tmp_path):
+    cfg = make_cfg(tmp_path)
+    cfg.api_key = "first"
+    cfg.api_key_2 = "second"
+    llm = LLM(cfg)
+    try:
+        assert llm._keys == ["first", "second"]
+        tried = {0}
+        assert llm._next_key(tried) is True
+        assert llm._key_index == 1
+        assert llm._next_key(tried) is False
+        assert "second" in llm._auth()["Authorization"]
+    finally:
+        asyncio.run(llm.close())

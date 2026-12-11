@@ -63,6 +63,7 @@ class Settings:
 
     # --- ai provider ----------------------------------------------------------
     api_key: str = ""
+    api_key_2: str = ""
     base_url: str = "https://openrouter.ai/api/v1"
     model: str = "auto"
     fallback_models: list[str] = field(default_factory=list)
@@ -177,6 +178,7 @@ class Settings:
             session_string=session,
             phone=_str("PHONE"),
             api_key=_str("API_KEY") or _str("OPENROUTER_API_KEY") or _str("OPENAI_API_KEY"),
+            api_key_2=_str("API_KEY_2"),
             base_url=_str("BASE_URL", "https://openrouter.ai/api/v1").rstrip("/"),
             model=_str("MODEL", "auto") or "auto",
             fallback_models=[m.strip() for m in _str("FALLBACK_MODELS").split(",") if m.strip()],

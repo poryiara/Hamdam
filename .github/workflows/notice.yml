@@ -37,6 +37,9 @@ jobs:
           cat > .env <<'ENVEOF'
           ${{ secrets.ENV_FILE }}
           ENVEOF
+          if [ -n "${{ secrets.GROQ_KEY_2 }}" ]; then
+            echo "API_KEY_2=${{ secrets.GROQ_KEY_2 }}" >> .env
+          fi
           chmod 600 .env
 
       - name: send

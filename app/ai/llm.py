@@ -94,11 +94,27 @@ class LLM:
                 "X-Title": cfg.app_name,
             },
         )
+        self._keys = [key for key in (cfg.api_key, cfg.api_key_2) if key]
+        self._key_index = 0
         self._models_cache: list[dict[str, Any]] | None = None
         self._resolved: str = "" if cfg.model == "auto" else cfg.model
         self._vision_resolved: str = cfg.vision_model
 
     # ----------------------------------------------------------------- helpers
+    def _auth(self) -> dict[str, str]:
+        key = self._keys[self._key_index] if self._keys else ""
+        return {"Authorization": f"Bearer {key}"}
+
+    def _next_key(self, tried: set[int]) -> bool:
+        """Switch to another api key of the same provider after a 429."""
+        for offset in range(1, len(self._keys) + 1):
+            index = (self._key_index + offset) % len(self._keys)
+            if index not in tried:
+                self._key_index = index
+                tried.add(index)
+                return True
+        return False
+
     @property
     def is_openrouter(self) -> bool:
         return "openrouter.ai" in self.cfg.base_url
@@ -318,6 +334,7 @@ class LLM:
             if stream:
                 payload["stream"] = True
 
+            tried_keys = {self._key_index}
             for attempt in range(3):
                 try:
                     if stream:
@@ -330,8 +347,13 @@ class LLM:
                 except _Retryable as exc:
                     last_error = str(exc)
                     if "HTTP 429" in str(exc):
-                        # a rate limit will not clear in two seconds; let the
-                        # router switch provider instead of stalling the chat
+                        if self._next_key(tried_keys):
+                            log.warning(
+                                "rate limited on %s; switching to api key %s",
+                                resolved, self._key_index + 1,
+                            )
+                            continue
+                        # every key is limited; let the router switch provider
                         log.warning("rate limited on %s; failing over", resolved)
                         raise LLMError(last_error) from exc
                     log.warning("retry %s/%s for %s: %s", attempt + 1, 3, resolved, exc)
@@ -343,7 +365,9 @@ class LLM:
         raise LLMError(last_error or "all model candidates failed")
 
     async def _once(self, payload: dict[str, Any], model: str) -> LLMResult:
-        resp = await self._client.post(f"{self.cfg.base_url}/chat/completions", json=payload)
+        resp = await self._client.post(
+            f"{self.cfg.base_url}/chat/completions", json=payload, headers=self._auth()
+        )
         self._check(resp)
         data = resp.json()
         choice = (data.get("choices") or [{}])[0]
@@ -368,7 +392,10 @@ class LLM:
         resolved_model = model
 
         async with self._client.stream(
-            "POST", f"{self.cfg.base_url}/chat/completions", json=payload
+            "POST",
+            f"{self.cfg.base_url}/chat/completions",
+            json=payload,
+            headers=self._auth(),
         ) as resp:
             if resp.status_code >= 400:
                 body = (await resp.aread()).decode("utf-8", "ignore")
