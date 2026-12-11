@@ -15,7 +15,7 @@ from datetime import datetime
 from dataclasses import dataclass
 from typing import Any
 
-from ..utils import fmt_duration
+from ..utils import fmt_duration, tzinfo
 
 log = logging.getLogger(__name__)
 
@@ -165,8 +165,8 @@ async def apply_control(app: Any, event: Any, raw: str) -> bool:
     return False
 
 
-def _clock(stamp: float) -> str:
-    return datetime.fromtimestamp(stamp).strftime("%H:%M")
+def _clock(stamp: float, tz_name: str = "Asia/Tehran") -> str:
+    return datetime.fromtimestamp(stamp, tzinfo(tz_name)).strftime("%H:%M")
 
 
 ROLE_LABEL = {"user": "او", "assistant": "من", "owner": "پوریا"}
@@ -212,8 +212,10 @@ async def _recap(app: Any, event: Any, name: str) -> bool:
     if not rows:
         await app.reply(event, f"با **{title}** هنوز پیامی رد و بدل نشده.")
         return True
+    cfg = getattr(app, "cfg", None)
+    tz_name = getattr(cfg, "timezone", "") or "Asia/Tehran"
     lines = [
-        f"{_clock(float(row['created_at']))} {ROLE_LABEL.get(str(row['role']), row['role'])}: "
+        f"{_clock(float(row['created_at']), tz_name)} {ROLE_LABEL.get(str(row['role']), row['role'])}: "
         f"{str(row['text']).strip()[:300]}"
         for row in rows
     ]
