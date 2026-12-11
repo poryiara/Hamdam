@@ -4,7 +4,7 @@ import asyncio
 from types import SimpleNamespace
 
 from app.telegram import controls, handlers
-from app.utils import strip_signature
+from app.utils import dedupe_blocks, strip_reasoning, strip_signature
 
 
 class FakeMessage:
@@ -217,3 +217,19 @@ def test_no_reply_means_no_prefix():
 
     event = SimpleNamespace(message=SimpleNamespace(reply_to=None))
     assert asyncio.run(_reply_prefix(App(), event, 1)) == ""
+
+
+def test_reasoning_tag_leak_keeps_only_the_real_answer():
+    text = "ممنون از اسکرین‌شات. آدرس را وارد کن. </think\n\nعالیه! آدرس را وارد کن و ذخیره بزن."
+    cleaned = strip_reasoning(text)
+    assert "</think" not in cleaned
+    assert cleaned.startswith("عالیه!")
+    assert "ممنون از اسکرین‌شات" not in cleaned
+
+
+def test_a_repeated_long_answer_is_sent_once():
+    first = "برای اتصال باید آدرس سرور را در فیلد Base URL وارد کنی و کلید را هم بگذاری."
+    text = f"{first}\n\n{first}\n\nدر پایان ذخیره را بزن."
+    cleaned = dedupe_blocks(text)
+    assert cleaned.count("Base URL") == 1
+    assert "ذخیره" in cleaned

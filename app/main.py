@@ -6,6 +6,7 @@ import logging
 import os
 import signal
 import sys
+from datetime import datetime
 
 from . import health
 from .ai.router import RouterLLM
@@ -14,8 +15,20 @@ from .ai.memory import MemoryService
 from .config import ROOT, Settings
 from .db import Database
 from .telegram.client import Hamdam
+from .utils import tzinfo
 
 log = logging.getLogger("hamdam")
+
+
+async def _lifecycle_notice(app: Hamdam, head: str) -> None:
+    try:
+        stamp = datetime.now(tzinfo(app.cfg.timezone)).strftime("%H:%M")
+        await asyncio.wait_for(
+            app.send_owner(f"{head} — ساعت {stamp} به وقت تهران."),
+            timeout=20,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.debug("lifecycle notice failed: %s", exc)
 
 
 def setup_logging(level: str) -> None:
@@ -120,6 +133,7 @@ async def run() -> int:
             pass
 
     log.info("hamdam is live — %s", ROOT)
+    await _lifecycle_notice(app, "🟢 همدم روشن شد")
     run_task = asyncio.create_task(app.run())
     stop_task = asyncio.create_task(stop_event.wait())
     try:
@@ -127,6 +141,7 @@ async def run() -> int:
         if stop_task in done and not run_task.done():
             log.info("shutdown requested")
             health.update(status="stopping")
+            await _lifecycle_notice(app, "🔴 همدم خاموش می‌شود")
             await app.shutdown()
             try:
                 await asyncio.wait_for(app.client.disconnect(), timeout=15)

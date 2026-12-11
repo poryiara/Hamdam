@@ -66,6 +66,58 @@ def strip_signature(text: str) -> str:
     return text
 
 
+_THINK_BLOCK_RE = re.compile(r"<think(?:ing)?\b[^>]*>.*?</think(?:ing)?\b[^>]*>", re.I | re.S)
+_THINK_CLOSE_RE = re.compile(r"</think(?:ing)?\b[^>\n]*>?", re.I)
+_THINK_OPEN_RE = re.compile(r"<think(?:ing)?\b[^>]*>?", re.I)
+
+
+def strip_reasoning(text: str) -> str:
+    """Remove leaked chain-of-thought tags from a model answer.
+
+    A reasoning model sometimes spills its closing tag into the reply and then
+    starts the real answer again. When that happens, everything after the last
+    closing tag is the answer; before it is a half-written draft.
+    """
+    raw = text or ""
+    raw = _THINK_BLOCK_RE.sub("\n", raw)
+    if _THINK_CLOSE_RE.search(raw):
+        raw = _THINK_CLOSE_RE.split(raw)[-1]
+    raw = _THINK_OPEN_RE.sub("", raw)
+    return raw.strip()
+
+
+def dedupe_blocks(text: str, min_len: int = 60) -> str:
+    """Drop a long paragraph that repeats an earlier one almost word for word."""
+    import difflib
+
+    blocks = [p.strip() for p in re.split(r"\n\s*\n", text or "") if p.strip()]
+    if len(blocks) < 2:
+        return (text or "").strip()
+    kept: list[str] = []
+    for block in blocks:
+        norm = " ".join(block.split())
+        duplicate = False
+        for index, old in enumerate(kept):
+            other = " ".join(old.split())
+            if norm == other:
+                duplicate = True
+                break
+            if len(norm) < min_len or len(other) < min_len:
+                continue
+            if norm in other or other in norm:
+                duplicate = True
+            else:
+                ratio = difflib.SequenceMatcher(None, norm, other).ratio()
+                duplicate = ratio > 0.88
+            if duplicate:
+                if len(norm) > len(other):
+                    kept[index] = block
+                break
+        if not duplicate:
+            kept.append(block)
+    return "\n\n".join(kept).strip()
+
+
 def scrub_referral(text: str) -> str:
     """Drop the sentences that promise the owner will answer instead.
 

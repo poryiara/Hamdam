@@ -12,7 +12,7 @@ from telethon.tl.types import Channel, Chat, User
 
 from ..ai.llm import LLMError
 from ..ai.tools import Toolbox, ToolContext
-from ..utils import human_delay, scrub_referral, strip_signature
+from ..utils import dedupe_blocks, human_delay, scrub_referral, strip_reasoning, strip_signature
 from . import commands, controls, media
 
 log = logging.getLogger(__name__)
@@ -178,6 +178,7 @@ async def handle_saved(app: Any, event: Any) -> None:
                 placeholder=placeholder,
                 smart=True,
             )
+            answer = _clean_answer(answer)
         except Exception as exc:  # noqa: BLE001
             app.STATS["errors"] += 1
             log.exception("saved-chat failure: %s", exc)
@@ -330,7 +331,7 @@ async def handle_dm(app: Any, event: Any) -> None:
     if await _owner_busy(app, chat_id, since=started):
         log.info("owner replied while generating for %s; dropping the draft", chat_id)
         return
-    answer = _strip_self_signature(answer)
+    answer = _clean_answer(answer)
     if mode != "ghost":
         answer = _scrub_referral(answer)
         answer = _scrub_tech_talk(answer)
@@ -350,7 +351,7 @@ async def handle_dm(app: Any, event: Any) -> None:
                 ]
                 again = await app.llm.chat(retry_messages)
                 retry_text = _scrub_referral(
-                    _scrub_tech_talk(_strip_self_signature((again.text or "").strip()))
+                    _scrub_tech_talk(_clean_answer((again.text or "").strip()))
                 )
                 if retry_text and not _is_echo(retry_text, full_text):
                     answer = retry_text
@@ -422,7 +423,7 @@ async def _suggest(app: Any, event: Any, chat_id: int, title: str, incoming: str
     answer = (answer or "").strip()
     if not answer:
         return
-    answer = _strip_self_signature(answer)
+    answer = _clean_answer(answer)
     if mode != "ghost":
         answer = _scrub_referral(answer) or "پیامت رو دیدم، جوابش رو برات می‌فرستم."
     if app.cfg.dm_bot_notice and mode != "ghost" and app.cfg.dm_notice_text:
@@ -484,7 +485,7 @@ async def handle_group(app: Any, event: Any) -> None:
                 result = await app.llm.chat(
                     messages, tools=box.schemas(), tool_executor=box.execute
                 )
-        answer = (result.text or "").strip()
+        answer = _clean_answer((result.text or "").strip())
         if not answer:
             return
         await app.send(chat_id, answer, reply_to=int(message.id))
@@ -587,6 +588,11 @@ _JUNK_RE = re.compile(r"^[\s.\-–—_…،,؛;:!?؟]*$")
 def _is_junk(text: str) -> bool:
     """A lone dot or punctuation is not an answer."""
     return bool(_JUNK_RE.match(text or "")) or len((text or "").strip()) == 0
+
+
+def _clean_answer(text: str) -> str:
+    """One gate for every outgoing answer: no reasoning tags, no duplicates."""
+    return dedupe_blocks(strip_reasoning(_strip_self_signature(text)))
 
 
 def _strip_self_signature(text: str) -> str:
