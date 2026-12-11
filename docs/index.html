@@ -186,15 +186,30 @@ const VAULT = {"v":1,"iter":310000,"salt":"P2PhpJsnIHizbEm7E4/nOQ==","iv":"q0Gmt
 const PAUSE_REF = "bot-off";
 const SS_TOKEN = "hamdam.token";
 const LS_GUARD = "hamdam.guard";
+const MAIN = "main";
+
+/* GitHub run statuses that mean "a run exists and has not finished". */
+const ACTIVE = ["in_progress", "queued", "pending", "waiting", "requested"];
+/* after a local روشن/ری‌استارت, never fall back to "off" inside this window */
+const WAIT_WINDOW_MS = 180000;
+const RUNS_PER_PAGE = 30;
+const ACTION_RUNS_PER_PAGE = 50;
 
 const $ = (id) => document.getElementById(id);
 const card = $("card"), lock = $("lock"), orb = $("orb");
 
 let token = sessionStorage.getItem(SS_TOKEN) || "";
 let busy = false;
+let refreshing = false;
+let refreshQueued = false;
+let actionEpoch = 0;
+let currentState = "error";
+let pendingAction = null;   // { kind:"on"|"restart", at, until, runId }
+let refreshTimer = null;
 
 /* ---------------------------------------------------------------- helpers */
 const b64d = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function toast(text){
   const t = $("toast"); t.textContent = text; t.classList.add("show");
@@ -207,27 +222,33 @@ function say(text, kind){
 }
 function when(iso){
   if (!iso) return "—";
-  const diff = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
+  let diff = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
+  if (diff < 0) diff = 0;
   if (diff < 90) return diff + " ثانیه پیش";
   if (diff < 5400) return Math.floor(diff / 60) + " دقیقه پیش";
   if (diff < 172800) return Math.floor(diff / 3600) + " ساعت پیش";
   return Math.floor(diff / 86400) + " روز پیش";
 }
 
-async function api(path, options = {}){
+/* GitHub serves these endpoints with Cache-Control: max-age=60. Without
+   no-store the browser replays the pre-action marker for up to a minute and
+   the page keeps saying "خاموش" right after a successful turn-on. */
+async function api(path, options = {}, opts = {}){
+  const method = (options.method || "GET").toUpperCase();
   const res = await fetch("https://api.github.com" + path, {
+    cache: "no-store",
     ...options,
     headers: {
       "Authorization": "Bearer " + token,
       "Accept": "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
-      "Content-Type": "application/json",
+      ...(method === "GET" ? {} : { "Content-Type": "application/json" }),
       ...(options.headers || {})
     }
   });
   let body = null;
   try { body = await res.json(); } catch (_) {}
-  if (!res.ok && res.status !== 404){
+  if (!res.ok && !(opts.allow404 && res.status === 404)){
     const e = new Error((body && body.message) || ("HTTP " + res.status));
     e.status = res.status; throw e;
   }
@@ -235,12 +256,21 @@ async function api(path, options = {}){
 }
 
 /* ------------------------------------------------------------------ state */
+const CONCLUSION_FA = {
+  success: "موفق", failure: "خطا", cancelled: "کنسل",
+  skipped: "رد شده", timed_out: "تایم‌اوت", neutral: "بی‌نتیجه",
+  action_required: "نیاز به اقدام", stale: "کهنه"
+};
+
 function paint(state){
+  currentState = state;
   const map = {
-    on:    { color:"#22e6a1", text:"روشن است",        glow:"rgba(34,230,161,.55)" },
-    off:   { color:"#ff4d6d", text:"خاموش است",       glow:"rgba(255,77,109,.5)"  },
-    wait:  { color:"#ffc857", text:"در حال بیدار شدن", glow:"rgba(255,200,87,.5)"  },
-    error: { color:"#8b93a7", text:"وضعیت نامعلوم",   glow:"rgba(139,147,167,.35)" }
+    on:       { color:"#22e6a1", text:"روشن است",              glow:"rgba(34,230,161,.55)" },
+    idle:     { color:"#22e6a1", text:"روشن است · در انتظار اجرا", glow:"rgba(34,230,161,.35)" },
+    off:      { color:"#ff4d6d", text:"خاموش است",             glow:"rgba(255,77,109,.5)"  },
+    wait:     { color:"#ffc857", text:"در حال بیدار شدن",      glow:"rgba(255,200,87,.5)"  },
+    stopping: { color:"#ffc857", text:"در حال خاموش شدن",      glow:"rgba(255,200,87,.5)"  },
+    error:    { color:"#8b93a7", text:"وضعیت نامعلوم",         glow:"rgba(139,147,167,.35)" }
   };
   const s = map[state] || map.error;
   document.documentElement.style.setProperty("--state", s.color);
@@ -254,90 +284,227 @@ function paint(state){
     p.className = "pulse"; orb.parentNode.insertBefore(p, orb);
   } else if (state !== "on" && pulse){ pulse.remove(); }
   $("stateText").textContent = s.text;
+  syncButtons();
+}
+
+function syncButtons(){
+  const switchOn = currentState === "on" || currentState === "idle" || currentState === "wait";
+  $("btnOn").disabled = busy || switchOn;
+  $("btnOff").disabled = busy || currentState === "off" || currentState === "stopping";
+  $("btnRestart").disabled = busy;
+  $("btnOut").disabled = busy;
+}
+
+function activeRuns(list){
+  return (list || []).filter(r => ACTIVE.includes(r.status));
+}
+function busyRuns(list){
+  return activeRuns(list).map(r => r.id);
+}
+function mergeRuns(a, b){
+  const map = new Map();
+  for (const r of (a || []).concat(b || [])) map.set(r.id, r);
+  return [...map.values()].sort((x, y) => new Date(y.created_at) - new Date(x.created_at));
+}
+
+/* Decide what to show from ALL recent runs, not only the newest one.
+   The newest run is often a duplicate stuck in "pending" behind the run that
+   is actually alive, and right after pressing روشن the dispatch may not be
+   listed yet — neither may ever be painted as "off". */
+function deriveState(runs, isOff){
+  const active = activeRuns(runs);
+  const running = active.filter(r => r.status === "in_progress");
+  if (isOff) return running.length ? "stopping" : "off";
+  const windowOpen = pendingAction && Date.now() < pendingAction.until;
+  if (running.length){
+    if (windowOpen){
+      /* the old run may still be dying; wait until the NEW run is the one up */
+      const fresh = pendingAction.runId
+        ? running.some(r => r.id === pendingAction.runId)
+        : running.some(r => new Date(r.created_at).getTime() >= pendingAction.at - 10000);
+      if (!fresh) return "wait";
+    }
+    return "on";
+  }
+  if (active.length) return "wait";
+  if (windowOpen) return "wait";
+  return "idle";   /* switch is on; between runs (or waiting for the next cron) */
+}
+
+function runLabel(r){
+  if (!r) return "—";
+  if (r.status === "in_progress") return "در حال اجرا";
+  if (r.status === "requested") return "در حال ارسال";
+  if (ACTIVE.includes(r.status)) return "در صف";
+  return CONCLUSION_FA[r.conclusion] || r.conclusion || r.status;
+}
+
+/* --------------------------------------------------------------- fetching */
+async function fetchRuns(perPage, extra){
+  const res = await api(`/repos/${REPO}/actions/workflows/live.yml/runs?branch=${MAIN}&per_page=${perPage}${extra || ""}`);
+  return (res.body && res.body.workflow_runs) || [];
+}
+async function fetchRunning(){
+  return fetchRuns(10, "&status=in_progress");
+}
+async function snapshotRuns(perPage){
+  /* the recent window can be crowded out by cancelled duplicates, so always
+     ask for the in_progress run separately and merge it in */
+  const [recent, running] = await Promise.all([fetchRuns(perPage), fetchRunning()]);
+  return mergeRuns(recent, running);
 }
 
 async function refresh(){
   if (!token) return;
+  if (busy || refreshing){ refreshQueued = true; return; }
+  refreshing = true;
+  const epoch = actionEpoch;
   try{
-    const [runs, marker] = await Promise.all([
-      api(`/repos/${REPO}/actions/workflows/live.yml/runs?per_page=1`),
-      api(`/repos/${REPO}/git/ref/heads/${PAUSE_REF}`)
-    ]);
-    const r = ((runs.body && runs.body.workflow_runs) || [])[0];
+    const [runs, marker] = await Promise.all([snapshotRuns(RUNS_PER_PAGE), getMarker()]);
+    if (epoch !== actionEpoch) return;      /* an action started meanwhile */
     const isOff = marker.status === 200;
-    if (isOff) paint("off");
-    else if (r && r.status === "in_progress") paint("on");
-    else if (r && (r.status === "queued" || r.status === "pending" || r.status === "waiting")) paint("wait");
-    else paint(r ? "off" : "error");
+    if (pendingAction && pendingAction.runId){
+      const pr = runs.find(r => r.id === pendingAction.runId);
+      if (pr && pr.status === "completed") pendingAction = null;
+    }
+    const wasError = currentState === "error";
+    paint(deriveState(runs, isOff));
 
+    /* show the run that is actually alive, not the newest pending duplicate */
+    const rep = runs.find(r => r.status === "in_progress")
+             || runs.find(r => ACTIVE.includes(r.status))
+             || runs[0];
     const bits = [];
-    if (r){
-      bits.push(`<b>${r.head_sha.slice(0, 7)}</b> · ${when(r.run_started_at || r.created_at)}`);
-      bits.push(r.conclusion ? `آخرین اجرا: ${r.conclusion}`
-                             : (r.status === "in_progress" ? "در حال اجرا" : "در صف"));
+    if (rep){
+      bits.push(`<b>${(rep.head_sha || "").slice(0, 7) || "—"}</b> · ${when(rep.created_at)}`);
+      bits.push(`آخرین اجرا: ${runLabel(rep)}`);
+    } else {
+      bits.push("بدون اجرای ثبت‌شده");
+    }
+    if (pendingAction && Date.now() < pendingAction.until && currentState === "wait"){
+      bits.push("در حال بالا آمدن");
     }
     bits.push(isOff ? "کلید: خاموش" : "کلید: روشن");
     $("meta").innerHTML = bits.join(" · ");
+    if (wasError && currentState !== "error") say("");
   }catch(err){
+    if (epoch !== actionEpoch) return;
+    const wasError = currentState === "error";
     paint("error");
+    $("meta").textContent = "";
     if (err.status === 401 || err.status === 403){ say("دسترسی رد شد.", "err"); lock_now(true); }
-    else say(err.message, "err");
+    else if (!wasError) say(err.message, "err");
+  }finally{
+    refreshing = false;
+    if (refreshQueued){ refreshQueued = false; setTimeout(refresh, 0); }
   }
 }
 
 /* ---------------------------------------------------------------- actions */
-function busyRuns(list){
-  return ((list && list.workflow_runs) || [])
-    .filter(r => ["in_progress","queued","pending","waiting"].includes(r.status))
-    .map(r => r.id);
-}
-
 async function cancelIds(ids){
+  const failed = [];
   for (const id of ids){
-    try { await api(`/repos/${REPO}/actions/runs/${id}/cancel`, { method: "POST" }); } catch (_) {}
+    try {
+      const res = await api(`/repos/${REPO}/actions/runs/${id}/cancel`, { method: "POST" }, { allow404: true });
+      if (![200, 202, 404, 409].includes(res.status)) failed.push(id);
+    }catch(err){
+      if (err.status === 404 || err.status === 409) continue;   /* already done/gone */
+      failed.push(id);
+    }
   }
+  return failed;
 }
 
-async function dispatchLive(){
-  return api(`/repos/${REPO}/actions/workflows/live.yml/dispatches`, {
-    method: "POST", body: JSON.stringify({ ref: "main" })
-  });
+async function getMarker(){
+  return api(`/repos/${REPO}/git/ref/heads/${PAUSE_REF}`, {}, { allow404: true });
 }
 
-async function pauseNow(){
-  const main = await api(`/repos/${REPO}/git/ref/heads/main`);
+async function setMarker(){
+  const main = await api(`/repos/${REPO}/git/ref/heads/${MAIN}`);
+  if (main.status !== 200 || !main.body || !main.body.object){
+    throw new Error("شاخه‌ی main پیدا نشد.");
+  }
   const sha = main.body.object.sha;
-  const running = busyRuns((await api(`/repos/${REPO}/actions/workflows/live.yml/runs?per_page=15`)).body);
-  const marker = await api(`/repos/${REPO}/git/ref/heads/${PAUSE_REF}`);
+  const marker = await getMarker();
   if (marker.status === 200){
     await api(`/repos/${REPO}/git/refs/heads/${PAUSE_REF}`, {
       method: "PATCH", body: JSON.stringify({ sha, force: true })
     });
-  } else {
+    return;
+  }
+  try {
     await api(`/repos/${REPO}/git/refs`, {
       method: "POST", body: JSON.stringify({ ref: "refs/heads/" + PAUSE_REF, sha })
     });
+  }catch(err){
+    if (err.status !== 422) throw err;   /* created by another tab in between */
+    await api(`/repos/${REPO}/git/refs/heads/${PAUSE_REF}`, {
+      method: "PATCH", body: JSON.stringify({ sha, force: true })
+    });
   }
-  await cancelIds(running);
+}
+
+async function clearMarker(){
+  try {
+    const res = await api(`/repos/${REPO}/git/refs/heads/${PAUSE_REF}`, { method: "DELETE" }, { allow404: true });
+    if (res.status === 204 || res.status === 200 || res.status === 404) return;
+    throw new Error("حذف نشانه‌ی خاموشی انجام نشد (HTTP " + res.status + ")");
+  }catch(err){
+    if (err.status === 404 || err.status === 422) return;   /* already absent */
+    throw err;
+  }
+}
+
+async function dispatchLive(){
+  const res = await api(`/repos/${REPO}/actions/workflows/live.yml/dispatches`, {
+    method: "POST",
+    body: JSON.stringify({ ref: MAIN, return_run_details: true })
+  });
+  if (res.status === 200 && res.body && res.body.workflow_run_id) return res.body.workflow_run_id;
+  if (res.status === 204) return null;
+  throw new Error("دیسپچ انجام نشد (HTTP " + res.status + ")");
+}
+
+async function pauseNow(){
+  /* marker FIRST: a run that starts from now on will no-op at its power step */
+  await setMarker();
+  const first = await snapshotRuns(ACTION_RUNS_PER_PAGE);
+  const ids = busyRuns(first);
+  let failed = await cancelIds(ids);
+  if (ids.length){
+    /* catch runs that were registered late and retry failed cancels */
+    await sleep(1500);
+    const again = await snapshotRuns(ACTION_RUNS_PER_PAGE);
+    const late = busyRuns(again).filter(id => !ids.includes(id));
+    const retry = [...new Set(failed.concat(late))];
+    if (retry.length) failed = await cancelIds(retry);
+  }
+  return { cancelled: ids.length, failed };
 }
 
 async function resumeNow(){
-  const marker = await api(`/repos/${REPO}/git/ref/heads/${PAUSE_REF}`);
-  if (marker.status === 200){
-    await api(`/repos/${REPO}/git/refs/heads/${PAUSE_REF}`, { method: "DELETE" });
-  }
-  await dispatchLive();
+  const marker = await getMarker();     /* fresh: no-store */
+  const wasOff = marker.status === 200;
+  await clearMarker();                  /* unconditional; 404/422 = already absent */
+  const runs = await snapshotRuns(ACTION_RUNS_PER_PAGE);
+  /* already on or already starting: dispatching again only creates a duplicate
+     run that sits "pending" behind the live one and confuses the status */
+  if (!wasOff && activeRuns(runs).length) return { dispatched: false, runId: null };
+  const runId = await dispatchLive();
+  return { dispatched: true, runId };
 }
 
 async function guard(fn){
   if (busy || !token) return;
   busy = true;
-  [...document.querySelectorAll("button.act")].forEach(b => b.disabled = true);
-  try { await fn(); } catch (err){ say(err.message, "err"); }
+  actionEpoch += 1;
+  syncButtons();
+  try { await fn(); }
+  catch (err){ say(err.message, "err"); }
   finally {
     busy = false;
-    [...document.querySelectorAll("button.act")].forEach(b => b.disabled = false);
-    setTimeout(refresh, 2500);
+    syncButtons();
+    setTimeout(refresh, 2000);
   }
 }
 
@@ -345,33 +512,49 @@ async function turnOn(){
   await guard(async () => {
     say("دارم روشن می‌کنم…");
     paint("wait");
-    await resumeNow();
-    say("قفل برداشته شد؛ همدم بالا می‌آید.", "ok");
+    pendingAction = null;
+    const res = await resumeNow();
+    if (res.dispatched){
+      pendingAction = { kind: "on", at: Date.now(), until: Date.now() + WAIT_WINDOW_MS, runId: res.runId };
+      say("قفل برداشته شد؛ همدم بالا می‌آید.", "ok");
+    } else {
+      say("همدم از قبل روشن است.", "ok");
+    }
   });
 }
 
 async function turnOff(){
   await guard(async () => {
     say("دارم خاموش می‌کنم…");
-    await pauseNow();
-    paint("off");
-    say("خاموش شد. حافظه تا آخرین ثانیه ذخیره است.", "ok");
+    pendingAction = null;
+    const res = await pauseNow();
+    if (res.failed.length){
+      paint("stopping");
+      throw new Error("خاموشی کامل نشد؛ اجرای ربات هنوز متوقف نشده است.");
+    }
+    if (res.cancelled){
+      paint("stopping");
+      say("خاموش شد؛ اجرای در حال اجرا متوقف می‌شود.", "ok");
+    } else {
+      paint("off");
+      say("خاموش شد. حافظه تا حدود ۱۰ دقیقه‌ی آخر ذخیره است.", "ok");
+    }
   });
 }
 
 async function restart(){
   await guard(async () => {
     say("ری‌استارت…");
-    const before = (await api(`/repos/${REPO}/actions/workflows/live.yml/runs?per_page=15`)).body;
-    const old = busyRuns(before);
-    const marker = await api(`/repos/${REPO}/git/ref/heads/${PAUSE_REF}`);
-    if (marker.status === 200){
-      await api(`/repos/${REPO}/git/refs/heads/${PAUSE_REF}`, { method: "DELETE" });
-    }
-    await dispatchLive();
-    await cancelIds(old);
     paint("wait");
-    say("ری‌استارت شد؛ نسخه‌ی تازه بالا می‌آید.", "ok");
+    pendingAction = null;
+    await clearMarker();
+    const old = busyRuns(await snapshotRuns(ACTION_RUNS_PER_PAGE));
+    /* dispatch first, cancel after: never leave a gap with no live run */
+    const runId = await dispatchLive();
+    pendingAction = { kind: "restart", at: Date.now(), until: Date.now() + WAIT_WINDOW_MS, runId };
+    const failed = await cancelIds(old);
+    if (failed.length) say("ری‌استارت شد؛ ولی توقف اجرای قبلی کامل نشد.", "err");
+    else say("ری‌استارت شد؛ نسخه‌ی تازه بالا می‌آید.", "ok");
   });
 }
 
@@ -435,6 +618,7 @@ async function unlock(){
 
 function signOut(){
   token = "";
+  pendingAction = null;
   sessionStorage.removeItem(SS_TOKEN);
   say("");
   paint("error");
@@ -444,8 +628,12 @@ function signOut(){
 
 /* ------------------------------------------------------------------ wiring */
 orb.addEventListener("click", () => {
-  const on = $("stateText").textContent.includes("روشن");
-  if (on) turnOff(); else turnOn();
+  if (busy) return;
+  if (currentState === "on" || currentState === "idle") turnOff();
+  else if (currentState === "off") turnOn();
+  else if (currentState === "wait") toast("همدم در حال بالا آمدن است…");
+  else if (currentState === "stopping") toast("همدم در حال خاموش شدن است…");
+  else refresh();
 });
 $("btnOn").addEventListener("click", turnOn);
 $("btnOff").addEventListener("click", turnOff);
@@ -460,10 +648,23 @@ document.addEventListener("pointermove", (e) => {
   b.style.setProperty("--x", (e.clientX - r.left) + "px");
   b.style.setProperty("--y", (e.clientY - r.top) + "px");
 });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && token && lock.classList.contains("hide")) refresh();
+});
 
 /* boot */
+function scheduleRefresh(){
+  clearTimeout(refreshTimer);
+  const delay = (currentState === "wait" || currentState === "stopping") ? 6000 : 30000;
+  refreshTimer = setTimeout(async () => {
+    if (lock.classList.contains("hide")) await refresh();
+    scheduleRefresh();
+  }, delay);
+}
+
 if (token){ lock_now(false); refresh(); } else { lock_now(true); }
-setInterval(() => { if (!lock.classList.contains("hide")) return; refresh(); }, 30000);
+scheduleRefresh();
+
 </script>
 </body>
 </html>
