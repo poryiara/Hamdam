@@ -14,7 +14,14 @@ import httpx
 
 from ..config import Settings
 from ..db import Database
-from ..utils import fmt_duration, now_str, parse_when, tzinfo
+from ..utils import (
+    SIGNATURE_MARK,
+    fmt_duration,
+    now_str,
+    parse_when,
+    strip_signature,
+    tzinfo,
+)
 
 log = logging.getLogger(__name__)
 
@@ -27,6 +34,7 @@ class ToolContext:
     cfg: Settings
     chat_id: int
     kind: str = "saved"
+    sender: Any = None
 
 
 async def today_report(db: Database, cfg: Settings) -> str:
@@ -80,9 +88,82 @@ async def today_report(db: Database, cfg: Settings) -> str:
     return "\n".join(lines)
 
 
+_FA_LATIN = str.maketrans(
+    {
+        "ا": "a", "آ": "a", "ب": "b", "پ": "p", "ت": "t", "ث": "s", "ج": "j",
+        "چ": "ch", "ح": "h", "خ": "kh", "د": "d", "ذ": "z", "ر": "r", "ز": "z",
+        "ژ": "zh", "س": "s", "ش": "sh", "ص": "s", "ض": "z", "ط": "t", "ظ": "z",
+        "ع": "", "غ": "gh", "ف": "f", "ق": "gh", "ک": "k", "ك": "k", "گ": "g",
+        "ل": "l", "م": "m", "ن": "n", "ه": "h", "و": "v", "ی": "y", "ي": "y",
+        "ء": "", "ئ": "y", "أ": "a", "إ": "e", "ؤ": "o", "ة": "h",
+    }
+)
+
+
+def contact_key(text: str) -> str:
+    """A consonant skeleton so «مامان» and «Maman♥️» land on the same person."""
+    low = (text or "").lower().translate(_FA_LATIN)
+    low = re.sub(r"[^a-z]", "", low)
+    return re.sub(r"[aeiou]", "", low)
+
+
+async def find_contact_loose(
+    db: Database, name: str, limit: int = 3
+) -> list[dict[str, Any]]:
+    """Exact match first, then a phonetic match when the name is Persian."""
+    rows = await db.find_profiles(name, limit=limit) if name else []
+    if rows:
+        return rows
+    key = contact_key(name)
+    if len(key) < 2:
+        return []
+    matches: list[dict[str, Any]] = []
+    for row in await db.recent_profiles(80):
+        if contact_key(str(row.get("title") or "")) == key or contact_key(
+            str(row.get("username") or "")
+        ) == key:
+            matches.append(row)
+    return matches[:limit]
+
+
+async def send_message_now(
+    db: Database, sender: Any, name: str, text: str
+) -> tuple[bool, str]:
+    """Send a real Telegram message to one contact, with the footer.
+
+    Returns (ok, message). Never claims success without the send going through.
+    """
+    name = (name or "").strip().strip("«»\"'")
+    body = strip_signature((text or "").strip()).strip()
+    if not body:
+        return False, "متنی برای فرستادن نبود."
+    rows = await find_contact_loose(db, name)
+    if not rows:
+        return False, f"مخاطبی با نام «{name}» پیدا نکردم." if name else "اسم مخاطب را نگفتی."
+    if len(rows) > 1:
+        names = "، ".join(
+            str(r.get("title") or r.get("username") or r["chat_id"]) for r in rows
+        )
+        return False, f"چند نفر با این نام جور درمی‌آیند: {names}. دقیق‌تر بگو."
+    row = rows[0]
+    title = str(row.get("title") or row.get("username") or row["chat_id"])
+    if not callable(sender):
+        return False, "دسترسی به تلگرام در این لحظه آماده نیست."
+    if SIGNATURE_MARK not in body:
+        body = f"{body}\n\n🤖 {SIGNATURE_MARK}"
+    try:
+        await sender(int(row["chat_id"]), body)
+    except Exception as exc:  # noqa: BLE001 - report the real failure
+        log.warning("send to %s failed: %s", title, exc)
+        return False, f"فرستادن به **{title}** خطا داد: {exc}"
+    await db.add_message(int(row["chat_id"]), "assistant", body)
+    return True, f"پیام واقعاً به **{title}** فرستاده شد."
+
+
 class Toolbox:
     def __init__(self, ctx: ToolContext) -> None:
         self.ctx = ctx
+        self.sent_ok = False
     # ----------------------------------------------------------------- schemas
     def schemas(self) -> list[dict[str, Any]]:
         tools: list[dict[str, Any]] = [
@@ -177,6 +258,22 @@ class Toolbox:
             )
             tools.append(
                 _fn(
+                    "send_message",
+                    "پیام واقعی در تلگرام به یک مخاطب می‌فرستد. تنها راه فرستادن پیام است: "
+                    "بدون صدا زدن این ابزار هیچ پیامی نمی‌رود و هر ادعایی دروغ است. "
+                    "برای «به مامان پیام بده…»، «به رضا بگو…»، «تولدش رو تبریک بگو».",
+                    {
+                        "name": {"type": "string", "description": "نام مخاطب"},
+                        "text": {
+                            "type": "string",
+                            "description": "متن دقیق پیام؛ طبیعی، کوتاه و آماده‌ی ارسال",
+                        },
+                    },
+                    ["name", "text"],
+                )
+            )
+            tools.append(
+                _fn(
                     "today_summary",
                     "خلاصه‌ی امروز از دیتابیس: چند پیام از چند مخاطب آمده، چند جواب داده شده، "
                     "چه کسی منتظر جواب است و چند یادآور باز است. برای «امروز چی شد»، "
@@ -246,6 +343,7 @@ class Toolbox:
             "control_contact": self._control_contact,
             "active_owner_chats": self._active_owner_chats,
             "today_summary": self._today_summary,
+            "send_message": self._send_message,
         }
         handler = handlers.get(name)
         if not handler:
@@ -261,6 +359,18 @@ class Toolbox:
 
     async def _today_summary(self, _: dict[str, Any]) -> str:
         return await today_report(self.ctx.db, self.ctx.cfg)
+
+    async def _send_message(self, args: dict[str, Any]) -> str:
+        ok, message = await send_message_now(
+            self.ctx.db,
+            self.ctx.sender,
+            str(args.get("name") or ""),
+            str(args.get("text") or ""),
+        )
+        if ok:
+            self.sent_ok = True
+            return message
+        return f"نفرستادم: {message}"
 
     async def _set_reminder(self, args: dict[str, Any]) -> str:
         text = str(args.get("text") or "").strip()

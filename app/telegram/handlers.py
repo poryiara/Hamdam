@@ -141,6 +141,9 @@ async def handle_saved(app: Any, event: Any) -> None:
     if await commands.maybe_countdown(app, event, text):
         return
 
+    if await commands.maybe_send_message(app, event, text):
+        return
+
     if await commands.maybe_switch_provider(app, text):
         return
 
@@ -181,7 +184,11 @@ async def handle_saved(app: Any, event: Any) -> None:
                 prompt_kwargs={},
                 extra_system=extra_system,
             )
-            box = Toolbox(ToolContext(db=app.db, cfg=app.cfg, chat_id=app.owner_id, kind="saved"))
+            box = Toolbox(
+                ToolContext(
+                    db=app.db, cfg=app.cfg, chat_id=app.owner_id, kind="saved", sender=app.send
+                )
+            )
             answer = await app.stream_answer(
                 app.owner_id,
                 messages,
@@ -191,6 +198,11 @@ async def handle_saved(app: Any, event: Any) -> None:
                 smart=True,
             )
             answer = _clean_answer(answer)
+            if _false_send_claim(answer) and not getattr(box, "sent_ok", False):
+                answer = (
+                    "این پیام را نفرستادم؛ ابزار ارسال اجرا نشد و نمی‌خواهم دروغ بگویم. "
+                    "اگر می‌خواهی همین حالا بفرستم، بگو «بفرست»."
+                )
         except Exception as exc:  # noqa: BLE001
             app.STATS["errors"] += 1
             log.exception("saved-chat failure: %s", exc)
@@ -610,6 +622,22 @@ def _clean_answer(text: str) -> str:
 def _strip_self_signature(text: str) -> str:
     """The model sometimes copies an old footer; the bot adds its own once."""
     return strip_signature(text)
+
+
+_SEND_CLAIM_RE = re.compile(
+    r"(?:فرستادم|بفرستادم|ارسال\s*کردم|ارسال\s*شد|پیام\s*دادم|می‌فرستم|میفرستم)"
+)
+
+
+def _false_send_claim(text: str) -> bool:
+    """True when the reply claims a message went out to someone.
+
+    Paired with a real send tool, this makes «فرستادم» impossible unless the
+    Telegram call actually happened in this same turn.
+    """
+    return bool(_SEND_CLAIM_RE.search(text or ""))
+
+
 def _display_name(entity: Any) -> str:
     if entity is None:
         return "ناشناس"

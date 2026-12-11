@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import logging
 import re
 import time
 from datetime import datetime
@@ -10,11 +11,13 @@ from pathlib import Path
 from typing import Any
 
 from ..ai.persona import summary_prompt
-from ..ai.tools import today_report
+from ..ai.tools import send_message_now, today_report
 from ..ai.triage import is_question
 from . import dev
 from ..config import Settings
 from ..utils import extract_json, fmt_duration, parse_when, short_number, tzinfo
+
+log = logging.getLogger(__name__)
 
 ALIASES = {
     "start": "help",
@@ -719,6 +722,75 @@ COUNTDOWN_WORDS = ("شمارش معکوس", "شمارش‌معکوس", "تایم
 _DURATION_RE = re.compile(
     r"(\d{1,3})\s*(ثانیه|ثانیه‌ای|دقیقه|دقیقه‌ای|s|sec|secs|second|seconds|m|min|mins|minute|minutes)?"
 )
+
+
+SEND_INTENT_RE = re.compile(
+    r"(?:^|[\s،])(?:به|برای)\s+(?P<a>[^\n«»،]{2,40}?)\s+(?:پیام|مسیج|پیامک|تک)\s*(?:بده|بفرست|بزن)"
+    r"|(?:^|[\s،])(?:پیام|مسیج|پیامک)\s*(?:بده|بفرست|بزن)\s*(?:به|برای)\s+(?P<b>[^\n«»،]{2,40})"
+)
+
+SEND_COMPOSE_SYSTEM = (
+    "تو دستیار فارسی‌زبان پوریا هستی و باید متن یک پیام تلگرامی را برای یک مخاطب بنویسی. "
+    "فقط خود متن پیام را بنویس: بدون توضیح، بدون عنوان، بدون نقل‌قول، بدون امضا، "
+    "حداکثر سه خط، طبیعی و صمیمی و به فارسی."
+)
+
+
+async def maybe_send_message(app: Any, event: Any, text: str) -> bool:
+    """Send a real message when the owner says «به مامان پیام بده…».
+
+    The chat model used to answer «فرستادم» without sending anything. This
+    path resolves the contact, composes (or takes) the text, and only reports
+    success when the Telegram call actually succeeded.
+    """
+    raw = (text or "").strip()
+    match = SEND_INTENT_RE.search(raw)
+    if not match:
+        return False
+    name = (match.group("a") or match.group("b") or "").strip()
+    name = re.sub(r"\s+(رو|را)$", "", name).strip()
+    rest = raw[match.end():].strip(" :،,.-–—\n\t")
+
+    literal = False
+    if len(rest) >= 2 and rest[0] in "«\"'“" and rest[-1] in "»\"'”":
+        rest = rest[1:-1].strip()
+        literal = True
+    elif rest.startswith("که "):
+        rest = rest[3:].strip()
+        literal = True
+
+    body = rest if literal else ""
+    if not body:
+        try:
+            body = (
+                await app.llm.complete(
+                    [
+                        {"role": "system", "content": SEND_COMPOSE_SYSTEM},
+                        {
+                            "role": "user",
+                            "content": f"مخاطب: {name}\nدستور پوریا: {rest or raw}\n\nمتن پیام:",
+                        },
+                    ],
+                    temperature=0.7,
+                    max_tokens=220,
+                )
+            ).strip()
+        except Exception as exc:  # noqa: BLE001 - be honest, never fake success
+            log.warning("compose for %s failed: %s", name, exc)
+            await app.reply(event, f"متن پیام را نتوانستم بنویسم ({exc}). دوباره بگو یا خود متن را بده.")
+            return True
+    body = body.strip().strip("«»\"'“”").strip()
+    if not body:
+        await app.reply(event, "متن پیام خالی درآمد؛ دوباره بگو چه بنویسم.")
+        return True
+
+    ok, message = await send_message_now(app.db, app.send, name, body)
+    if ok:
+        quoted = "\n".join(f"> {line}" for line in body.splitlines())
+        await app.reply(event, f"{message}\n\n{quoted}")
+    else:
+        await app.reply(event, message)
+    return True
 
 
 async def maybe_countdown(app: Any, event: Any, text: str) -> bool:
