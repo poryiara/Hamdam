@@ -96,7 +96,15 @@ jobs:
               -d "{\"sha\":\"$GITHUB_SHA\",\"force\":true}" \
               "$api/git/refs/tags/good" >/dev/null 2>&1 || true
           }
-          timeout --signal=TERM 20400 python -u -m app.main > /tmp/hamdam.log 2>&1 &
+          # stop 8 minutes before the next 6-hour cron, so a manual dispatch
+          # never leaves the bot offline for hours; never run longer than 5h40
+          now=$(date -u +%s)
+          next=$(( (now / 21600 + 1) * 21600 ))
+          limit=$(( next - 480 - now ))
+          [ "$limit" -lt 300 ] && limit=300
+          [ "$limit" -gt 20400 ] && limit=20400
+          echo "planned lifetime: ${limit}s"
+          timeout --signal=TERM "$limit" python -u -m app.main > /tmp/hamdam.log 2>&1 &
           APP_PID=$!
           ( n=0
             while kill -0 "$APP_PID" 2>/dev/null; do
@@ -106,11 +114,19 @@ jobs:
               [ "$n" = "5" ] && mark_good
             done ) &
           LOG_PID=$!
-          wait "$APP_PID"; STATUS=$?
+          # GitHub runs this step with bash -e; a timeout would abort the
+          # script before we can treat 124 as the planned shutdown
+          set +e
+          wait "$APP_PID"
+          STATUS=$?
+          set -e
           kill "$LOG_PID" 2>/dev/null || true
           push_log
           echo "app exited with $STATUS"
-          [ "$STATUS" = "124" ] && exit 0
+          if [ "$STATUS" = "0" ] || [ "$STATUS" = "124" ]; then
+            echo "clean shutdown"
+            exit 0
+          fi
           exit "$STATUS"
 
       - name: save memory
