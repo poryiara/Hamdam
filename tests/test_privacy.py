@@ -168,3 +168,13 @@ def test_relay_phrase_is_not_taken_as_source_request():
 def test_bare_name_footer_is_removed():
     text = "سلام مامان جان\n🤖 همدم\n🤖 همدم (ربات دستیار پوریا)"
     assert strip_signature(text) == "سلام مامان جان"
+
+
+def test_half_written_signature_is_removed():
+    text = "حق با توئه.\n🤖 همدم (ربات دستیار\n\n🤖 همدم (ربات دستیار پوریا)"
+    assert strip_signature(text) == "حق با توئه."
+
+
+def test_inline_footer_is_removed():
+    text = "من دستیار پوریا هستم. 🤖 همدم\n\n🤖 همدم (ربات دستیار پوریا)"
+    assert strip_signature(text) == "من دستیار پوریا هستم."

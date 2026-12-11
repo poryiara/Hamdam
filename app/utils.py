@@ -46,6 +46,8 @@ SIGNATURE_MARK = "همدم (ربات دستیار پوریا)"
 
 
 _BARE_NAME_RE = re.compile(r"^[\s\u200f🤖]*همدم[.!،]?\s*$")
+_SIG_FRAGMENT_RE = re.compile(r"همدم\s*\(ربات دستیار")
+_TRAILING_SIG_RE = re.compile(r"\s*🤖\s*همدم(?:\s*\([^)\n]*\)?)?\s*$")
 
 
 def strip_signature(text: str) -> str:
@@ -55,9 +57,13 @@ def strip_signature(text: str) -> str:
         for line in (text or "").splitlines()
         if SIGNATURE_MARK not in line
         and "ساخته‌شده توسط پوریا" not in line
+        and not _SIG_FRAGMENT_RE.search(line)
         and not _BARE_NAME_RE.match(line)
     ]
-    return "\n".join(kept).strip()
+    text = "\n".join(kept).strip()
+    # a half-written footer at the very end (often without its closing paren)
+    text = _TRAILING_SIG_RE.sub("", text).strip()
+    return text
 
 
 def scrub_referral(text: str) -> str:

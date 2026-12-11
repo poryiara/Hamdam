@@ -105,6 +105,14 @@ WHY_RE = re.compile(
 SOURCE_RE = re.compile(r"(?:سورس|\u06a9\u062f\s*(?:\u0631\u0628\u0627\u062a|\u0634|\u062a)?\s*"
                        r"(?:\u0631\u0648|\u0631\u0627)?\s*(?:\u0628\u0641\u0631\u0633\u062a|\u0646\u0634\u0648\u0646|\u0628\u0628\u06cc\u0646))")
 LOGS_RE = re.compile(r"\u0644\u0627\u06af|\blog\b")
+MODELS_RE = re.compile(
+    r"(?:چند|چه)\s*(?:تا\s*)?مدل"
+    r"|مدل\s*(?:ها|‌ها|های|‌های)"
+    r"|بین\s+مدل"
+    r"|کدوم\s+مدل"
+    r"|(?:چند|چه)\s*(?:تا\s*)?(?:مدل|مغز)\s+(?:داری|هست)"
+    r"|مدل\s*(?:رو|را)\s*(?:عوض|تغییر)\s*کن"
+)
 CONNECTION_WORDS = ("در ارتباطی", "در ارتباط هستی", "وصل هستی", "داره حرف می‌زنه", "دارد حرف می‌زند")
 
 PRIVATE_REFUSAL = (
@@ -137,6 +145,8 @@ def parse_control(raw: str) -> Control | None:
     match = WHY_RE.search(text)
     if match:
         return Control("why", (match.group("name") or "").strip())
+    if MODELS_RE.search(text):
+        return Control("models")
     if SOURCE_RE.search(low):
         return Control("source")
     if LOGS_RE.search(low):
@@ -219,6 +229,8 @@ async def apply_control(app: Any, event: Any, raw: str) -> bool:
         return await activate_contact(app, event)
     if control.action == "why":
         return await explain_silence(app, event, control.name)
+    if control.action == "models":
+        return await show_models(app, event)
     if control.action == "source":
         return await show_source(app, event)
     if control.action == "logs":
@@ -367,6 +379,35 @@ async def explain_connection(app: Any, event: Any) -> bool:
         "برایشان جواب می‌نویسم؛ نه تماس زنده‌ای دارم و نه می‌توانم الان کسی را "
         "پیدا کنم. اگر جوابی رفته باشد، در همین چت کپی‌اش را برایت فرستاده‌ام.",
     )
+    return True
+
+
+async def show_models(app: Any, event: Any) -> bool:
+    """List the real models instead of letting the model guess about itself."""
+    lines: list[str] = []
+    primary = getattr(app.llm, "primary", None) or app.llm
+    model = getattr(primary, "model", "") or getattr(app.llm, "model", "—")
+    lines.append(f"- **مدل اصلی:** {model} (Groq)")
+    chain: list[str] = []
+    try:
+        chain = [m for m in primary._candidates(None) if m != model]  # noqa: SLF001
+    except Exception:  # noqa: BLE001
+        chain = []
+    if chain:
+        lines.append("- **مدل‌های پشتیبان:** " + "، ".join(chain))
+    second = getattr(app.llm, "secondary", None)
+    if second is not None:
+        lines.append(f"- **مدل دوم:** {second.model} (مسیر عمیق و جایگزین)")
+    forced = getattr(app.llm, "forced_label", "") or ""
+    if forced:
+        lines.append(f"- **الان مجبور به:** {forced}")
+    else:
+        lines.append("- **الان:** خودکار، بر اساس نوع پیام")
+    lines.append(
+        "\nمی‌توانم بین همین‌ها جابه‌جا شوم: «با جمینای حرف بزن»، «پیش‌فرض روی گراک باش»، "
+        "«مدل رو خودکار کن»."
+    )
+    await app.reply(event, "\n".join(lines))
     return True
 
 

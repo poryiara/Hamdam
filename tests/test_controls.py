@@ -247,3 +247,11 @@ def test_activate_clears_mute_and_pause():
     assert app.db.settings["no_pause:111"] == "1"
     assert app.db.settings["focus_chat"] == "111"
     assert "ساکت نیست" in app.replies[-1]
+
+
+def test_model_questions_are_answered_from_the_real_config():
+    assert controls.parse_control("چند تا مدل داری").action == "models"
+    assert controls.parse_control("میتونی بین مدل ها عوض کنی").action == "models"
+    assert controls.parse_control("مدل رو عوض کن").action == "models"
+    assert controls.parse_control("با جمینای حرف بزن") is None or \
+        controls.parse_control("با جمینای حرف بزن").action != "models"
