@@ -92,6 +92,11 @@ async def handle_saved(app: Any, event: Any) -> None:
     if await commands.maybe_switch_provider(app, text):
         return
 
+    from . import controls
+
+    if await controls.apply_control(app, event, text):
+        return
+
     from . import dev
 
     if await dev.triage_saved(app, event, text):
@@ -116,11 +121,12 @@ async def handle_saved(app: Any, event: Any) -> None:
                 async with app.typing(app.owner_id):
                     await asyncio.sleep(0.6)
             persona_extra = await app.db.get_setting("persona_extra")
+            extra_system = _persona_extra(persona_extra) + await controls.contacts_context(app)
             messages = await app.memory.context_for(
                 app.owner_id,
                 kind="saved",
                 prompt_kwargs={},
-                extra_system=_persona_extra(persona_extra),
+                extra_system=extra_system,
             )
             box = Toolbox(ToolContext(db=app.db, cfg=app.cfg, chat_id=app.owner_id, kind="saved"))
             answer = await app.stream_answer(
@@ -189,6 +195,23 @@ async def handle_dm(app: Any, event: Any) -> None:
 
     if await _owner_busy(app, chat_id):
         log.info("owner is active in %s; staying quiet", chat_id)
+        return
+
+    canned = (await app.db.get_setting(f"autoreply:{chat_id}") or "").strip()
+    if canned:
+        try:
+            await event.mark_read()
+        except Exception:  # noqa: BLE001
+            pass
+        await app.send(chat_id, canned, reply_to=int(message.id))
+        await app.db.add_message(chat_id, "assistant", canned)
+        app.STATS["answered"] += 1
+        now = time.time()
+        notices = getattr(app, "_canned_notice", {})
+        if now - notices.get(chat_id, 0) > 1800:
+            notices[chat_id] = now
+            app._canned_notice = notices
+            await app.send_owner(f"📨 به **{title}** گفتم:\n\n{canned[:300]}")
         return
 
     if await app.db.assistant_replies_last_hour(chat_id) >= app.cfg.dm_max_per_hour:

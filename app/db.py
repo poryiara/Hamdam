@@ -267,6 +267,34 @@ class Database:
         )
         await self.db.commit()
 
+    async def find_profiles(self, query: str, limit: int = 8) -> list[dict[str, Any]]:
+        q = f"%{(query or '').strip()}%"
+        cur = await self.db.execute(
+            "SELECT * FROM profiles WHERE title LIKE ? OR username LIKE ? "
+            "ORDER BY last_seen DESC LIMIT ?",
+            (q, q, limit),
+        )
+        return [dict(r) for r in await cur.fetchall()]
+
+    async def recent_owner_chats(self, since: float, limit: int = 8) -> list[dict[str, Any]]:
+        """Chats where the owner himself typed something since `since`."""
+        cur = await self.db.execute(
+            "SELECT m.chat_id AS chat_id, MAX(m.created_at) AS t, "
+            "p.title AS title, p.username AS username "
+            "FROM messages m LEFT JOIN profiles p ON p.chat_id = m.chat_id "
+            "WHERE m.role='owner' AND m.created_at >= ? "
+            "GROUP BY m.chat_id ORDER BY t DESC LIMIT ?",
+            (since, limit),
+        )
+        return [dict(r) for r in await cur.fetchall()]
+
+    async def profiles_by_mode(self, mode: str, limit: int = 20) -> list[dict[str, Any]]:
+        cur = await self.db.execute(
+            "SELECT * FROM profiles WHERE mode=? ORDER BY last_seen DESC LIMIT ?",
+            (mode, limit),
+        )
+        return [dict(r) for r in await cur.fetchall()]
+
     async def set_profile_notes(self, chat_id: int, notes: str) -> None:
         await self.db.execute(
             "INSERT INTO profiles(chat_id, notes) VALUES(?,?) "
