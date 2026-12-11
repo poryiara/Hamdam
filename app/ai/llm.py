@@ -204,6 +204,14 @@ class LLM:
         for candidate in [model or self.model, *self.cfg.fallback_models]:
             if candidate and candidate not in chain:
                 chain.append(candidate)
+        if "api.groq.com" in self.cfg.base_url:
+            for extra in (
+                "openai/gpt-oss-120b",
+                "llama-3.3-70b-versatile",
+                "llama-3.1-8b-instant",
+            ):
+                if extra not in chain:
+                    chain.append(extra)
         if not chain or chain == ["auto"]:
             chain = ["auto"]
         return chain
@@ -353,11 +361,28 @@ class LLM:
                                 resolved, self._key_index + 1,
                             )
                             continue
-                        # every key is limited; let the router switch provider
+                        if len(candidates) > 1:
+                            # quotas are per model, so another model may still work
+                            log.warning("quota gone on %s; trying next model", resolved)
+                            break
                         log.warning("rate limited on %s; failing over", resolved)
                         raise LLMError(last_error) from exc
                     log.warning("retry %s/%s for %s: %s", attempt + 1, 3, resolved, exc)
                     await asyncio.sleep(1.2 * (attempt + 1))
+                except LLMError as exc:
+                    last_error = str(exc)
+                    if "thought_signature" in last_error.lower():
+                        # this provider refuses a replayed function call; give it
+                        # the same facts as plain text and no tools
+                        payload.pop("tools", None)
+                        payload.pop("tool_choice", None)
+                        payload["messages"] = flatten_tool_history(payload["messages"])
+                        log.warning(
+                            "%s rejected the tool replay; retrying as plain text",
+                            resolved,
+                        )
+                        continue
+                    raise
                 except httpx.HTTPError as exc:
                     last_error = str(exc)
                     await asyncio.sleep(1.0 * (attempt + 1))

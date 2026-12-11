@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 
 from app.ai.llm import (
     LLM,
+    LLMError,
+    LLMResult,
     ToolCall,
+    _Retryable,
     _build_calls,
     _content_to_text,
     _parse_tool_calls,
@@ -225,5 +229,77 @@ def test_second_api_key_is_tried_before_failing(tmp_path):
         assert llm._key_index == 1
         assert llm._next_key(tried) is False
         assert "second" in llm._auth()["Authorization"]
+    finally:
+        asyncio.run(llm.close())
+
+
+def test_gemini_tool_replay_retries_as_plain_text(tmp_path):
+    cfg = make_cfg(tmp_path)
+    cfg.model = "gemini-3.5-flash"
+    cfg.fallback_models = []
+    llm = LLM(cfg)
+    calls: list[dict] = []
+
+    async def fake_once(payload, model):
+        calls.append(copy.deepcopy(payload))
+        has_calls = any("tool_calls" in m for m in payload["messages"])
+        if has_calls or "tools" in payload:
+            raise LLMError(
+                "HTTP 400: Function call is missing a thought_signature in functionCall parts"
+            )
+        return LLMResult(text="ok", model=model)
+
+    async def executor(name, args):
+        return "12:30"
+
+    llm._once = fake_once
+    try:
+        result = asyncio.run(
+            llm.chat(
+                [{"role": "user", "content": "ساعت چنده"}],
+                tools=[{"type": "function", "function": {"name": "current_time"}}],
+                tool_executor=executor,
+            )
+        )
+        assert result.text == "ok"
+        assert "tools" in calls[0]
+        assert "tools" not in calls[-1]
+        assert all("tool_calls" not in m for m in calls[-1]["messages"])
+    finally:
+        asyncio.run(llm.close())
+
+
+def test_a_model_without_quota_moves_to_the_next_model(tmp_path):
+    cfg = make_cfg(tmp_path)
+    cfg.model = "first"
+    cfg.fallback_models = ["second"]
+    llm = LLM(cfg)
+    seen: list[str] = []
+
+    async def fake_once(payload, model):
+        seen.append(model)
+        if model == "first":
+            raise _Retryable("HTTP 429: quota exceeded for this model")
+        return LLMResult(text="ok", model=model)
+
+    llm._once = fake_once
+    try:
+        result = asyncio.run(llm.chat([{"role": "user", "content": "سلام"}]))
+        assert result.text == "ok"
+        assert seen == ["first", "second"]
+    finally:
+        asyncio.run(llm.close())
+
+
+def test_groq_gets_extra_models_with_their_own_quota(tmp_path):
+    cfg = make_cfg(tmp_path)
+    cfg.model = "qwen/qwen3.8-27b"
+    cfg.fallback_models = []
+    cfg.base_url = "https://api.groq.com/openai/v1"
+    llm = LLM(cfg)
+    try:
+        chain = llm._candidates(None)
+        assert chain[0] == "qwen/qwen3.8-27b"
+        assert "llama-3.3-70b-versatile" in chain
     finally:
         asyncio.run(llm.close())
