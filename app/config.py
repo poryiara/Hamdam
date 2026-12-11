@@ -96,7 +96,7 @@ class Settings:
     dm_cooldown: float = 6.0
     reply_delay_min: float = 1.2
     reply_delay_max: float = 4.0
-    max_context_messages: int = 26
+    max_context_messages: int = 18
     summary_every: int = 36
     stream_replies: bool = True
     voice_replies: bool = False
@@ -208,7 +208,7 @@ class Settings:
             dm_cooldown=_float("DM_COOLDOWN", 6.0),
             reply_delay_min=_float("REPLY_DELAY_MIN", 1.2),
             reply_delay_max=_float("REPLY_DELAY_MAX", 4.0),
-            max_context_messages=_int("MAX_CONTEXT_MESSAGES", 26),
+            max_context_messages=_int("MAX_CONTEXT_MESSAGES", 18),
             summary_every=_int("SUMMARY_EVERY", 36),
             stream_replies=_bool("STREAM_REPLIES", True),
             voice_replies=_bool("VOICE_REPLIES", False),

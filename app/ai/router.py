@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import re
 from typing import Any, Awaitable, Callable
 
@@ -92,6 +93,7 @@ class RouterLLM:
         self.secondary = secondary
         self._last_route: tuple[str, str] = ("", "")
         self.forced: str = ""  # "", "primary" or "second"
+        self._cooldown: dict[int, float] = {}
 
     # ------------------------------------------------------------- delegation
     @property
@@ -176,14 +178,43 @@ class RouterLLM:
         )
 
     # ------------------------------------------------------------------- chat
+    def _cooling(self, provider: Any) -> bool:
+        return self._cooldown.get(id(provider), 0.0) > time.time()
+
+    def _cool(self, provider: Any, seconds: float = 120.0) -> None:
+        self._cooldown[id(provider)] = time.time() + seconds
+
+    async def _ask(self, provider: Any, messages: list[dict[str, Any]], **options: Any) -> Any:
+        if self._cooling(provider):
+            raise LLMError("provider cooling down after a rate limit")
+        try:
+            return await provider.chat(messages, **options)
+        except Exception as exc:  # noqa: BLE001
+            if "429" in str(exc):
+                wait = 120.0
+                match = re.search(r"try again in ([0-9.]+)s", str(exc))
+                if match:
+                    wait = min(180.0, max(30.0, float(match.group(1)) * 3))
+                self._cool(provider, wait)
+                log.warning("cooling %s for %.0fs", provider.model, wait)
+            raise
+
     async def _last_resort(
         self, first: Any, messages: list[dict[str, Any]], error: Exception, **options: Any
     ) -> Any:
-        """Both providers are rate limited; wait out the minute and try once more."""
-        if "429" not in str(error):
+        """Every provider refused; wait out the window and try once more."""
+        text = str(error)
+        if "429" not in text:
             raise error
-        log.warning("both providers limited; waiting 8s before one last try")
-        await asyncio.sleep(8)
+        wait = 8.0
+        match = re.search(r"try again in ([0-9.]+)s", text)
+        if match:
+            wait = min(20.0, max(6.0, float(match.group(1)) + 1.0))
+        log.warning("all providers limited; waiting %.0fs for one last try", wait)
+        await asyncio.sleep(wait)
+        if options.get("on_token") is not None:
+            # streaming already failed once; do not re-stream into a dead message
+            options = {k: v for k, v in options.items() if k != "on_token"}
         return await first.chat(messages, **options)
 
     async def chat(
@@ -206,53 +237,50 @@ class RouterLLM:
             "max_tokens": max_tokens,
             "max_tool_rounds": max_tool_rounds,
         }
-        if (
-            model is None
-            and self.secondary is not None
-            and self.forced in {"primary", "second"}
-        ):
+        if model is not None:
+            return await self.primary.chat(
+                messages, model=model, on_token=on_token, **options
+            )
+
+        secondary_ready = self.secondary is not None
+        primary_ready = not self._cooling(self.primary)
+        second_ready = secondary_ready and not self._cooling(self.secondary)
+
+        if self.forced in {"primary", "second"} and secondary_ready:
             first = self.primary if self.forced == "primary" else self.secondary
             backup = self.secondary if self.forced == "primary" else self.primary
             self._last_route = ("forced", "به انتخاب صاحب حساب")
             log.info("forced provider: %s", self.forced)
             try:
-                return await first.chat(
-                    messages, on_token=on_token, **options
-                )
+                return await self._ask(first, messages, on_token=on_token, **options)
             except Exception as exc:  # noqa: BLE001 - keep the bot alive
                 log.warning("forced provider failed (%s); using backup", exc)
-                return await backup.chat(
-                    flatten_tool_history(messages), on_token=on_token, **options
-                )
-
-        if not smart or not self.enabled or model is not None:
-            if model is not None:
-                return await self.primary.chat(
-                    messages, model=model, on_token=on_token, **options
-                )
-            try:
-                return await self.primary.chat(messages, on_token=on_token, **options)
-            except Exception as exc:  # noqa: BLE001 - keep the chat alive
-                if self.secondary is None or on_token is not None:
-                    raise
-                log.warning("primary failed (%s); retrying with secondary", exc)
                 try:
-                    return await self.secondary.chat(
-                        flatten_tool_history(messages), **options
+                    return await self._ask(
+                        backup, flatten_tool_history(messages), on_token=on_token, **options
                     )
                 except Exception as again:  # noqa: BLE001
                     return await self._last_resort(
-                        self.primary, flatten_tool_history(messages), again, **options
+                        first, flatten_tool_history(messages), again,
+                        on_token=on_token, **options,
                     )
 
-        route, reason = choose_route(messages)
+        route = "fast"
+        reason = "گفتگوی روزمره"
+        if smart and self.enabled:
+            route, reason = choose_route(messages)
         self._last_route = (route, reason)
+
         first, backup = (
             (self.secondary, self.primary) if route == DEEP else (self.primary, self.secondary)
         )
-        assert first is not None
+        if first is self.primary and not primary_ready and second_ready:
+            first, backup = self.secondary, self.primary
+        elif first is self.secondary and not second_ready and primary_ready:
+            first, backup = self.primary, self.secondary
         label = "second" if first is self.secondary else "primary"
-        log.info("route: %s (%s) -> %s", route, reason, label)
+        if smart and self.enabled:
+            log.info("route: %s (%s) -> %s", route, reason, label)
 
         streamed = 0
 
@@ -263,7 +291,8 @@ class RouterLLM:
                 await on_token(token)
 
         try:
-            result = await first.chat(
+            result = await self._ask(
+                first,
                 messages,
                 on_token=counting if on_token is not None else None,
                 **options,
@@ -271,21 +300,22 @@ class RouterLLM:
         except Exception as exc:  # noqa: BLE001 - failover is the whole point
             if streamed:
                 raise
-            if backup is None:
+            if backup is None or (on_token is not None and self._cooling(backup)):
                 raise
             log.warning("route %s failed (%s); retrying with backup", label, exc)
             try:
-                return await backup.chat(
-                    flatten_tool_history(messages), on_token=on_token, **options
+                return await self._ask(
+                    backup, flatten_tool_history(messages), on_token=on_token, **options
                 )
             except Exception as again:  # noqa: BLE001
                 return await self._last_resort(
-                    first, flatten_tool_history(messages), again, on_token=on_token, **options
+                    first, flatten_tool_history(messages), again,
+                    on_token=on_token, **options,
                 )
 
         if not result.text.strip() and backup is not None and not streamed:
             log.warning("route %s returned empty (%s); retrying with backup", label, result.error)
-            return await backup.chat(
-                flatten_tool_history(messages), on_token=on_token, **options
+            return await self._ask(
+                backup, flatten_tool_history(messages), on_token=on_token, **options
             )
         return result

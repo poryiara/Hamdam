@@ -174,3 +174,40 @@ def test_tool_history_is_flattened_for_failover():
     joined = " ".join(str(row["content"]) for row in flat)
     assert "read_contact" in joined
     assert "پیام مامان" in joined
+
+
+def test_router_cools_a_rate_limited_provider(tmp_path):
+    import asyncio as _asyncio
+
+    from app.ai.router import RouterLLM
+
+    class Provider:
+        model = "p"
+
+        def __init__(self, fail: bool) -> None:
+            self.fail = fail
+            self.calls = 0
+
+        async def chat(self, messages, **kwargs):
+            self.calls += 1
+            if self.fail:
+                raise RuntimeError('HTTP 429: try again in 5s')
+            from app.ai.llm import LLMResult
+
+            return LLMResult(text="ok", model="p")
+
+    cfg = make_cfg(tmp_path)
+    primary = Provider(fail=True)
+    secondary = Provider(fail=False)
+    router = RouterLLM(cfg, primary, secondary)
+
+    async def scenario():
+        first = await router.chat([{"role": "user", "content": "سلام"}])
+        assert first.text == "ok"
+        # the limited provider must not be tried again right away
+        calls_before = primary.calls
+        second = await router.chat([{"role": "user", "content": "سلام دوباره"}])
+        assert second.text == "ok"
+        assert primary.calls == calls_before
+
+    _asyncio.run(scenario())
