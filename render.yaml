@@ -1,6 +1,5 @@
 # render.com — Web Service با Docker.
-# پلن رایگان بعد از ۱۵ دقیقه بی‌کاری می‌خوابد؛ برای بیدار ماندن
-# .github/workflows/keepalive.yml را با HEALTH_URL تنظیم کن.
+# پلن رایگان بعد از ۱۵ دقیقه بی‌کاری می‌خوابد؛ اگر لازم شد از یک پینگ بیرونی استفاده کن.
 services:
   - type: web
     name: hamdam
